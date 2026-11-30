@@ -20,7 +20,7 @@ Claude Code / Codex などのコーディングエージェントで変更する
 | `infra/cloudformation.yaml` | AWS | S3、IAM ロール、操作用ポリシー、キープアライブと毎晩の停止の Lambda (コードはテンプレートに直接書いている)、予算アラート |
 | `infra/cloudformation-minimal.yaml` | AWS | 最小構成。上のうち、動かすのに必要なリソースだけ (`INFRA_TEMPLATE=minimal`) |
 | `tests/` | 手元 / CI | 自動テスト |
-| `.github/workflows/` | GitHub Actions | CI (`ci.yml`)、版の確認 (`agent-versions.yml`) |
+| `.github/workflows/` | GitHub Actions | CI (`ci.yml`)、イメージのビルドと試験 (`image.yml`)、版の確認 (`agent-versions.yml`) |
 
 ## 守っている方針
 
@@ -44,6 +44,7 @@ python -m unittest discover -s tests -v
 | `tests/test_keepalive.py` | テンプレートに書いた Lambda (キープアライブ、毎晩の停止) のコードを取り出し、模擬 API で動かす | すべて |
 | `tests/test_local_vm.py` | Lambda MicroVMs の代わりに、本物のイメージを手元の Docker で動かし、`mvm` のコマンド (`up` / `wait` / `result` / `follow` / `peek` / `top` / `send` / `ssh` / `forward` / `login` / `save` / `suspend` / `resume` / `stop`、保存からの復元) を通しで動かす。受け口の代わり (トークンを確かめてコンテナのポートにつなぐ) と、Docker を使う `lambda-microvms` の代わりは `tests/local_microvms.py` | Docker と ssh があり、ビルドしたイメージを `PMVA_TEST_IMAGE` で指定したときだけ (CI の `image` ワークフロー) |
 | `tests/test_image.py` | `image/Dockerfile` で作った本物のイメージを Docker で動かす (ツール、headless の Chromium と日本語フォント、uv / pmva-node、起動時の初期化と `.pmva/setup.sh`)。MicroVM と同じ起動の流れで、イメージに入っている本物の Claude Code / Codex を LLM API の代わりにつないで動かし、状態・結果・会話記録の API、`/send`、作業内容の保存と復元までを通す (AWS の応答は `aws` の代わりのスクリプトが返す) | Docker があり、ビルドしたイメージを `PMVA_TEST_IMAGE` で指定したときだけ (CI の `image` ワークフロー) |
+| `tests/test_tmux_conf.py` | `image/tmux.conf` で、tmux がアタッチのときに代替画面へ切り替えないこと (Windows の端末で、端末の種類の問い合わせへの応答がシェルに流れ込むのを防ぐ) | Linux で `tmux` があるとき |
 | `tests/test_pmva_node.py` | `pmva-node` の版の選び方とチェックサムの確認 (nodejs.org の代わりにローカルのサーバー) | Linux で `jq` があるとき |
 | `tests/test_agents_e2e.py` | 本物の Claude Code / Codex を LLM API の代わり (`tests/mock_llm.py`) につないで動かし、フックによる状態の記録と、会話の記録の読み取りを確かめる | Linux で、エージェントの実行ファイルを `PMVA_E2E_CLAUDE` / `PMVA_E2E_CODEX` で指定したときだけ (CI の `agents-e2e`) |
 | `tests/test_orchestrator_guard.py` | 重い処理を止めるフックが、止めるべきコマンドだけを止めること | すべて |
@@ -80,13 +81,13 @@ python -m py_compile bin/mvm.py image/supervisor.py image/memsync.py scripts/est
 
 ## CI
 
-`.github/workflows/ci.yml` が、プルリクエストと main への push で次を実行します。各ジョブは 15 分で打ち切ります。
+`.github/workflows/ci.yml` が、プルリクエストと main への push で次を実行します。テストと agents-e2e は 15 分、lint は 10 分で打ち切ります。
 
 - テスト: Windows / macOS (Python 3.9 と 3.13)、Linux (3.13)
 - lint: shellcheck、cfn-lint、Python の構文チェック
 - agents-e2e: `image/Dockerfile` で固定した版の Claude Code / Codex を入れて `tests/test_agents_e2e.py` を動かす。`mvm image update-versions` で版を上げたときに、フックや会話の記録の形式が変わっていないかが分かる
 
-`.github/workflows/image.yml` は、`image/` などを変えたときに、ARM64 のランナーで本物のイメージをビルドして `tests/test_image.py` を動かします (数分)。Lambda MicroVMs のベースイメージは公開されているので、AWS は使いません。手元で動かすには:
+`.github/workflows/image.yml` は、`image/` や `bin/mvm.py` などを変えたときに、ARM64 のランナーで本物のイメージをビルドして `tests/test_image.py` と `tests/test_local_vm.py` を動かします (数分。45 分で打ち切ります)。Lambda MicroVMs のベースイメージは公開されているので、AWS は使いません。手元で動かすには:
 
 ```bash
 docker build -t pmva-agent:test image/
@@ -136,14 +137,14 @@ PMVA_TEST_IMAGE=pmva-agent:test python -m unittest tests.test_image -v
 
 バージョンは [セマンティック バージョニング](https://semver.org/lang/ja/) で付けます (互換性のない変更で 1 つ目、機能の追加で 2 つ目、修正だけなら 3 つ目の数字を上げる)。
 
-1. `CHANGELOG.md` の「未リリース」の内容を、新しいバージョンの見出し (`## [0.2.0] - 日付`) の下に移す
+1. `CHANGELOG.md` の「未リリース」の内容を、新しいバージョンの見出し (`## [0.3.0] - 日付` のように) の下に移す
 2. その変更を main にマージする
 3. main の最新のコミットにタグを付けて push する
 
 ```bash
 git checkout main && git pull
-git tag -a v0.2.0 -m "v0.2.0"
-git push origin v0.2.0
+git tag -a v0.3.0 -m "v0.3.0"   # 新しいバージョン
+git push origin v0.3.0
 ```
 
 GitHub の「Releases」で、そのタグからリリースを作り、`CHANGELOG.md` の該当部分を貼り付けると、変更点が一覧で見えるようになります。
