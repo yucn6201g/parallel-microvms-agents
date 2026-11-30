@@ -50,9 +50,10 @@
 
 | 方法 | 手元の負荷 | 用途 | 仕組み |
 |---|---|---|---|
-| `mvm peek` / `watch` / `send` / `wait` / `result` / `follow` / `top` | ごく小さい (定期的な HTTPS) | 進捗確認、短い指示、終わるまで待つ、最後の応答を読む、推論の過程を見る、メモリを見る | VM 内 `supervisor.py` の `:8080` API が `tmux capture-pane` / `send-keys` を実行し、エージェントの状態、最後の応答、会話の記録、メモリの使用量を返す |
+| `mvm peek` / `watch` / `send` / `wait` / `result` / `follow` / `top` / `diff` | ごく小さい (定期的な HTTPS) | 進捗確認、短い指示、終わるまで待つ、最後の応答を読む、推論の過程を見る、メモリを見る、作業ツリーの差分を見る | VM 内 `supervisor.py` の `:8080` API が `tmux capture-pane` / `send-keys` を実行し、エージェントの状態、最後の応答、会話の記録、メモリの使用量、git の差分 (`/diff`) を返す |
+| `mvm ui` | ごく小さい (定期的な HTTPS) | ブラウザで一覧・画面・最後の応答・差分を見て、指示・停止・renew をする | 手元の `127.0.0.1` に HTTP サーバーを立て (起動ごとの使い捨ての合言葉付き)、上と同じ `:8080` API を mvm が代わりに呼ぶ。ブラウザは VM に直接つながない |
 | `mvm view` | 小さい (ssh + mvm の中継) | エージェントの画面をそのまま見る (読み取り専用) | `mvm ssh` と同じ経路で、`agent-attach --view` が tmux の別セッション (同じウィンドウ群を共有) に読み取り専用で接続する |
-| `mvm ssh` | 小さい (ssh + mvm の中継) | 対話操作、VS Code Remote-SSH、scp、ポート転送 | ssh の ProxyCommand で `mvm _ssh-proxy` (内蔵 WebSocket クライアント) が WSS (`:7681`) に接続し、VM 内の websocat → sshd (127.0.0.1:2222) につなぐ |
+| `mvm ssh` | 小さい (ssh + mvm の中継) | 対話操作、VS Code Remote-SSH、scp、ポート転送 (`mvm forward` は同じ経路で `ssh -L` を張る) | ssh の ProxyCommand で `mvm _ssh-proxy` (内蔵 WebSocket クライアント) が WSS (`:7681`) に接続し、VM 内の websocat → sshd (127.0.0.1:2222) につなぐ |
 | `mvm shell` / コンソールの Connect | 小さい | SSH が使えないときの予備、障害調査 | AWS 標準の `SHELL_INGRESS` (`:8022`) |
 
 ブラウザからは任意のヘッダを付けられないため、Web ターミナル (ttyd など) は採用していません。AWS コンソールの Connect ボタンがブラウザ用の手段になります。
@@ -80,7 +81,7 @@ MicroVM はビルド時のスナップショットを全台で共有します。
 | `mvm ssh` で接続中 | ServerAlive (30 秒ごと) の通信があるのでサスペンドされない (PoC で確認) |
 | `mvm watch` / `mvm wait` / `mvm follow` を実行中 | 定期的な `/status` や `/events` の取得でサスペンドされない (`wait` は、終わった台には取得をやめる) |
 | 何も接続していないが、エージェントが作業中 | キープアライブ (下記) が `/healthz` を送るのでサスペンドされない |
-| 何も接続しておらず、作業もしていない | `IDLE_MAX_SECONDS` (既定 30 分) 後にサスペンド。メモリごと保存され、次の通信で再開する。外向き通信は再開時に切断されるので、エージェントは API 呼び出しをリトライする |
+| 何も接続しておらず、作業もしていない | `IDLE_MAX_SECONDS` (既定 30 分) 後にサスペンド。メモリごと保存され、次の通信で再開する。外向き通信は再開時に切断されるので、エージェントは API 呼び出しをリトライする。サスペンドのまま `IDLE_SUSPENDED_SECONDS` (既定 6 時間) たつと終了する (起動時の `--idle-policy` の `suspendedDurationSeconds`)。サスペンド中も 8 時間の寿命には数える |
 | 無人で長時間走らせたい | キープアライブで足りる。確実に止めたくなければ `mvm up --idle off` (8 時間で終了) |
 
 ### キープアライブ (作業中の VM だけを起こし続ける)
