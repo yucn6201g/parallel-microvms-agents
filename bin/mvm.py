@@ -1050,6 +1050,63 @@ def cmd_doctor(_args):
     return 0 if ok else 1
 
 
+def git_in_root(*args):
+    """mvm 自身のフォルダで git を実行する。git が無いときは returncode 127 を返す。"""
+    try:
+        return subprocess.run(["git", "-C", str(ROOT), *args], capture_output=True, text=True,
+                              encoding="utf-8", errors="replace")
+    except OSError as e:
+        return subprocess.CompletedProcess(args, 127, "", str(e))
+
+
+def cmd_update(args):
+    """mvm 自身 (git clone したフォルダ) を上流の最新に進め、更新後のコードで mvm doctor を実行する。"""
+    top = git_in_root("rev-parse", "--show-toplevel")
+    if top.returncode != 0 or not os.path.samefile(top.stdout.strip(), ROOT):
+        die("git clone で取得したフォルダでないと更新できません。最新版を git clone し直し、"
+            "config.env と .state/ を新しいフォルダに移してください")
+    if git_in_root("status", "--porcelain", "--untracked-files=no").stdout.strip():
+        die("追跡中のファイルに未コミットの変更があります。git diff で確かめ、commit か git restore で戻してからもう一度実行してください "
+            "(config.env と .state/ は関係ありません)")
+    if git_in_root("rev-parse", "--abbrev-ref", "@{u}").returncode != 0:
+        die("今のブランチに上流 (追跡先) がありません。git switch main で main に戻るか、"
+            "git branch --set-upstream-to=origin/main で設定してください")
+    fetch = git_in_root("fetch")
+    if fetch.returncode != 0:
+        die(f"git fetch に失敗しました。ネットワークを確かめてください: {fetch.stderr.strip()[:300]}")
+    new = git_in_root("log", "--oneline", "HEAD..@{u}").stdout.splitlines()
+    changed_skills = False
+    if not new:
+        log("最新です")
+    else:
+        log(f"新しいコミットが {len(new)} 件あります:")
+        for line in new[:10]:
+            print(f"  {line}")
+        if len(new) > 10:
+            print(f"  ... ほか {len(new) - 10} 件")
+        if args.check:
+            log("更新するには mvm update を実行してください")
+            return 0
+        changed_skills = bool(git_in_root("diff", "--name-only", "HEAD", "@{u}", "--", "skills/").stdout.strip())
+        pull = git_in_root("pull", "--ff-only")
+        if pull.returncode != 0:
+            die(f"git pull --ff-only に失敗しました: {(pull.stderr or pull.stdout).strip()[:300]}\n"
+                f"手元の main に独自のコミットがあるのが主な原因です。{ROOT} で git status と git log を確かめ、"
+                "git rebase @{u} などで上流に合わせてからもう一度実行してください")
+        log("更新しました。更新後のコードで mvm doctor を実行します")
+    # 更新後のコードで確かめる必要があるので、この Python (古いコード) では実行せず、新しく起動する
+    mvm_py = str(ROOT / "bin" / "mvm.py")
+    rc = subprocess.call([sys.executable, mvm_py, "doctor"])
+    if changed_skills:
+        for agent in ("claude", "codex"):
+            if (orchestrator_paths(agent, None)[0] / "SKILL.md").exists() and \
+                    ask(f"司令塔の skill が変わりました。{agent} に入れ直しますか? (mvm orchestrator install {agent})"):
+                subprocess.call([sys.executable, mvm_py, "orchestrator", "install", agent])
+    if new:
+        log("変更点は CHANGELOG.md の「未リリース」と新しい版の節で確かめてください。doctor の !! / NG は案内に従ってください")
+    return rc
+
+
 def infra_findings():
     """AWS の構成 (CloudFormation のスタック) が、手元のテンプレートと config.env のとおりかを doctor 用の行で返す。
 
@@ -4989,6 +5046,9 @@ def build_parser():
                                      "(初回は管理者のプロファイル)")
     x.set_defaults(func=cmd_setup)
     sub.add_parser("doctor", help="前提ツール・認証・リージョン対応を確認").set_defaults(func=cmd_doctor)
+    x = sub.add_parser("update", help="mvm 自身を最新版にして mvm doctor で、やり直す手順 (infra deploy / image build) を確認")
+    x.add_argument("--check", action="store_true", help="新しいコミットがあるかを表示するだけで、更新しない")
+    x.set_defaults(func=cmd_update)
     x = sub.add_parser("infra", help="CloudFormation で S3 / IAM ロール / ログを作成・確認・削除")
     x.add_argument("action", choices=("deploy", "outputs", "delete", "operator"))
     x.add_argument("--user", default="pmva-operator", help="operator: 作る IAM ユーザー名 (既定 pmva-operator)")
@@ -5209,7 +5269,7 @@ def main(argv=None):
         return cmd_home(parser)
     if args.command == "secret" and args.action == "set" and not args.kind:
         parser.error("secret set には kind が必要です")
-    if args.command != "orchestrator":   # 手元のエージェントの設定だけなので、config.env がなくても使える
+    if args.command not in ("orchestrator", "update"):   # 手元のファイルだけ触るので、config.env がなくても使える
         load_config()
     fill_name(args)
     return args.func(args) or 0

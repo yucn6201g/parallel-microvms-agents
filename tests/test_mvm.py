@@ -4140,5 +4140,147 @@ class InstallScriptTest(unittest.TestCase):
         self.assertIn("Join-Path $Root 'bin'", text)
 
 
+class UpdateTest(unittest.TestCase):
+    """mvm update: 本物の git (一時フォルダの bare リポジトリと clone) で、取得・確認・案内を試す。"""
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.env = {**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.com",
+                    "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.com"}
+        self.n = 0
+        self.git(self.tmp, "init", "--bare", "-b", "main", "origin.git")
+        self.mine = self.clone("mine")
+        self.commit(self.mine, "最初")
+        self.git(self.mine, "push", "-u", "origin", "main")
+
+    def git(self, cwd, *args):
+        p = subprocess.run(["git", "-C", str(cwd), *args], capture_output=True, text=True, encoding="utf-8", env=self.env)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        return p.stdout.strip()
+
+    def clone(self, name):
+        self.git(self.tmp, "clone", "origin.git", name)
+        return self.tmp / name
+
+    def commit(self, repo, msg, name="a.txt", text=None):
+        (repo / name).parent.mkdir(parents=True, exist_ok=True)
+        (repo / name).write_text(text or msg + "\n", encoding="utf-8")
+        self.git(repo, "add", name)
+        self.git(repo, "commit", "-m", msg)
+
+    def publish(self, msg, name="a.txt"):
+        self.n += 1
+        other = self.clone(f"other{self.n}")
+        self.commit(other, msg, name)
+        self.git(other, "push")
+
+    def update(self, root=None, check=False, answers=()):
+        calls = []
+        with mock.patch.object(mvm, "ROOT", root or self.mine), \
+                mock.patch.object(mvm.subprocess, "call", side_effect=lambda cmd, **kw: calls.append(cmd) or 0), \
+                mock.patch("builtins.input", side_effect=list(answers)), \
+                mock.patch("sys.stdout", new_callable=__import__("io").StringIO) as out, \
+                mock.patch("sys.stderr", new_callable=__import__("io").StringIO) as err:
+            try:
+                code = mvm.cmd_update(mvm.argparse.Namespace(check=check))
+            except SystemExit as e:   # die() は message を持つ SystemExit
+                code, msg = 1, str(e.code)
+            else:
+                msg = ""
+        return code, calls, out.getvalue() + err.getvalue() + msg
+
+    def doctor_call(self):
+        return [sys.executable, str(self.mine / "bin" / "mvm.py"), "doctor"]
+
+    def test_not_a_git_worktree_stops(self):
+        plain = self.tmp / "plain"
+        plain.mkdir()
+        code, calls, out = self.update(plain)
+        self.assertNotEqual(code, 0)
+        self.assertIn("git clone", out)
+        self.assertEqual(calls, [])
+
+    def test_subfolder_of_other_repo_is_not_a_worktree(self):
+        sub = self.mine / "sub"
+        sub.mkdir()
+        code, calls, out = self.update(sub)
+        self.assertNotEqual(code, 0)
+        self.assertIn("git clone", out)
+
+    def test_uncommitted_change_stops(self):
+        (self.mine / "a.txt").write_text("変更\n", encoding="utf-8")
+        self.publish("新しい", "b.txt")
+        code, calls, out = self.update()
+        self.assertNotEqual(code, 0)
+        self.assertIn("未コミット", out)
+        self.assertEqual(calls, [])
+        self.assertFalse((self.mine / "b.txt").exists(), "止めたときは pull しない")
+
+    def test_untracked_files_are_ignored(self):
+        (self.mine / "config.env").write_text("X=1\n", encoding="utf-8")
+        code, calls, out = self.update()
+        self.assertEqual(code, 0)
+        self.assertIn("最新です", out)
+
+    def test_no_upstream_stops(self):
+        self.git(self.mine, "checkout", "-b", "local-only")
+        code, calls, out = self.update()
+        self.assertNotEqual(code, 0)
+        self.assertIn("上流", out)
+        self.assertEqual(calls, [])
+
+    def test_up_to_date_still_runs_doctor(self):
+        code, calls, out = self.update()
+        self.assertEqual(code, 0)
+        self.assertIn("最新です", out)
+        self.assertEqual(calls, [self.doctor_call()])
+
+    def test_check_does_not_pull(self):
+        self.publish("二つ目")
+        self.publish("三つ目")
+        before = self.git(self.mine, "rev-parse", "HEAD")
+        code, calls, out = self.update(check=True)
+        self.assertEqual(code, 0)
+        self.assertIn("2 件", out)
+        self.assertIn("三つ目", out)
+        self.assertEqual(self.git(self.mine, "rev-parse", "HEAD"), before)
+        self.assertEqual(calls, [])
+
+    def test_update_pulls_then_runs_doctor_with_new_code(self):
+        self.publish("二つ目")
+        code, calls, out = self.update()
+        self.assertEqual(code, 0)
+        self.assertEqual((self.mine / "a.txt").read_text(encoding="utf-8"), "二つ目\n")
+        self.assertEqual(calls, [self.doctor_call()])
+        self.assertIn("CHANGELOG.md", out)
+
+    def test_pull_failure_explains_and_stops(self):
+        self.publish("相手")
+        self.commit(self.mine, "手元", "a.txt", "別の内容\n")   # 履歴が分かれて fast-forward できない
+        code, calls, out = self.update()
+        self.assertNotEqual(code, 0)
+        self.assertIn("--ff-only", out)
+        self.assertEqual(calls, [])
+
+    def test_skills_changed_asks_to_reinstall_orchestrator(self):
+        skill = self.tmp / "codex" / "skills" / mvm.ORCH_SKILL
+        skill.mkdir(parents=True)
+        (skill / "SKILL.md").write_text("x", encoding="utf-8")
+        env = {"CODEX_HOME": str(self.tmp / "codex")}
+        with mock.patch.dict(os.environ, env), mock.patch.object(mvm.Path, "home", return_value=self.tmp / "nohome"):
+            self.publish("skill を変える", "skills/mvm-orchestrator/SKILL.md")
+            code, calls, out = self.update(answers=["y"])
+            self.assertEqual(calls, [self.doctor_call(),
+                                     [sys.executable, str(self.mine / "bin" / "mvm.py"), "orchestrator", "install", "codex"]])
+            self.publish("また変える", "skills/mvm-orchestrator/SKILL.md")
+            code, calls, out = self.update(answers=["n"])
+            self.assertEqual(calls, [self.doctor_call()], "断ったら入れ直さない")
+
+    def test_skills_unchanged_does_not_ask(self):
+        self.publish("skill 以外")
+        code, calls, out = self.update(answers=[])   # input が呼ばれたら StopIteration で落ちる
+        self.assertEqual(code, 0)
+
+
 if __name__ == "__main__":
     unittest.main()
