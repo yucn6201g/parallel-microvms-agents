@@ -12,13 +12,13 @@
 | 起動 | [`up`](#up) / [`fleet`](#fleet) |
 | 確認・指示 | [`ls`](#ls) / [`peek`](#peek) / [`diff`](#diff) / [`follow`](#follow) / [`view`](#view) / [`top`](#top) / [`send`](#send) / [`wait`](#wait) / [`result`](#result) / [`watch`](#watch) / [`ui`](#ui) / [`logs`](#logs) |
 | 接続 | [`ssh`](#ssh) / [`forward`](#forward) / [`ssh-config`](#ssh-config) / [`shell`](#shell) / [`token`](#token) |
-| 保存・停止 | [`save`](#save) / [`suspend` / `resume`](#suspend--resume) / [`stop`](#stop) / [`stop-all`](#stop-all) / [`renew`](#renew) |
+| 保存・停止 | [`save`](#save) / [`suspend` / `resume`](#suspend--resume) / [`stop`](#stop) / [`stop-all`](#stop-all) / [`renew`](#renew) / [`forget`](#forget) |
 | 司令塔 | [`orchestrator`](#orchestrator) |
 | 費用 | [`cost`](#cost) |
 
 セッション名 (`<name>`) は英小文字・数字・ハイフンで 31 文字以内です (例: `agent-01`)。名前ごとの状態は手元の `.state/sessions/<name>.json` に記録します。
 
-名前の省略: `up` と `fleet` 以外の、名前を取るコマンド (`stop` / `suspend` / `resume` / `save` / `renew` / `peek` / `forward` / `login` / `view` / `result` / `send` / `ssh` / `shell` / `token`) は、名前を省略できます。手元の記録で終了していないセッションが 1 つだけならそれを使い (「(セッション a1 を使います)」を stderr に出す)、0 個や 2 個以上ならエラーで止まります。AWS には問い合わせません。名前のあとに別の引数が続くコマンドは、最初の引数が手元にあるセッション名ならそれを名前、そうでなければ名前を省略したものとして読みます: `send` は全部を指示 (`mvm send テストを実行して`)、`peek` と `token` は数字を行数・ポート (`mvm peek 50`)、`login` は `claude` / `codex` をエージェント、`forward` は `3000` や `8080:3000` の形をポートとします。`ssh` でコマンドを付けて実行するときは名前が要ります (`mvm ssh a1 ls`)。引数なしの `mvm` の番号メニューは、セッションが 2 つ以上あるときだけ名前を聞きます。
+名前の省略: `up` と `fleet` 以外の、名前を取るコマンド (`stop` / `suspend` / `resume` / `save` / `renew` / `peek` / `diff` / `forward` / `login` / `view` / `result` / `send` / `ssh` / `shell` / `token`) は、名前を省略できます。手元の記録で終了していないセッションが 1 つだけならそれを使い (「(セッション a1 を使います)」を stderr に出す)、0 個や 2 個以上ならエラーで止まります。AWS には問い合わせません。名前のあとに別の引数が続くコマンドは、最初の引数が手元にあるセッション名ならそれを名前、そうでなければ名前を省略したものとして読みます: `send` は全部を指示 (`mvm send テストを実行して`)、`peek` と `token` は数字を行数・ポート (`mvm peek 50`)、`login` は `claude` / `codex` をエージェント、`forward` は `3000` や `8080:3000` の形をポートとします。`ssh` でコマンドを付けて実行するときは名前が要ります (`mvm ssh a1 ls`)。引数なしの `mvm` の番号メニューは、セッションが 2 つ以上あるときだけ名前を聞きます。
 
 ---
 
@@ -36,13 +36,14 @@ mvm setup [--profile <プロファイル名>]
 |---|---|---|
 | 1 | スタック (`STACK_NAME`) が無い | 端末なら先に月の予算アラート (`BUDGET_MONTHLY_USD` が 0 のときだけ。金額と通知先を聞いて `config.env` に書く。Enter で作らない) を聞き、`mvm infra deploy`。断ると中止する。スタックがあれば、`mvm doctor` と同じ確認の結果 (テンプレートとの違いなど) を表示するだけ。deploy のやり直しが要るときは、そのまま打てる `mvm infra deploy --admin-profile ...` を残りの手順に出す |
 | 2 | 今の認証情報がルートユーザーか管理者権限 (`AdministratorAccess`) | `mvm infra operator` (ユーザー `pmva-operator`、プロファイル `pmva`)。プロファイル `pmva` が既にあれば、作らずに `config.env` をそれに切り替える。切り替えた後、新しいキーが使えるまで最長 1 分待つ。認証情報が SSO (`AWSReservedSSO_` のロール) のときは長期のアクセスキーを作らず、`mvm infra operator --sso` と同じ権限セットの作成とプロファイルの切り替えを聞く (断ると、その案内を残りの手順に出す。切り替えた後に認証情報を取れなければ、`aws sso login --profile pmva` を案内して止まる) |
-| 3 | 既定の認証方式・`USE_GITHUB_TOKEN`・`NOTIFY_WEBHOOK` に要るシークレットが無い | 値の用意のしかたを表示して `mvm secret set <kind>`。`github-token` を断ると `config.env` を `USE_GITHUB_TOKEN=false` にする |
+| 3 | 既定の認証方式・`USE_GITHUB_TOKEN`・`NOTIFY_WEBHOOK` に要るシークレットが無い | 値の用意のしかたを表示して `mvm secret set <kind>`。`github-token` を断ると `config.env` を `USE_GITHUB_TOKEN=false` にする。`claude-oauth-token` は、手元に `claude` があり端末のときは、先に「`claude setup-token` を実行して、表示されたトークンをそのまま登録しますか」と聞き、はいなら代わりに実行して (ブラウザでログインする) 出力のトークンを取り出して登録する。断ったとき、または取り出しに失敗したとき (トークンを 1 つに絞れないときを含む) は、手で貼る流れに戻る |
 | 4 | `SSH_PUBLIC_KEY_FILE` が無い | `ssh-keygen -t ed25519` (`ssh-keygen` があるときだけ) |
 | 5 | イメージ (`IMAGE_NAME`) が無いか、使える版が無いか、`image/` や設定が最後のビルドから変わった | `mvm image build` |
 | 6 | `claude` / `codex` のコマンドが手元にあるのに、利用者全体の skill (`mvm-orchestrator`) が入っていない | `mvm orchestrator install claude` / `codex` ([orchestrator](#orchestrator))。断っても「まだ残っている手順」には数えない。どちらも無ければ飛ばす |
 
 - `--profile`: そのプロファイルを `config.env` の `AWS_PROFILE` に書いてから始めます。初回は管理者のプロファイルを渡します (1 と 2 に管理者の権限が要るため)。AWS CLI の設定にそのプロファイルが無ければ、何も書かずに止まります
-- AWS の認証情報が無い・切れているときは、理由と `mvm setup --profile <管理者>` を案内して止まります
+- 最後の `mvm doctor` が問題なく終わったあと、`--profile` で渡した管理者の IAM ユーザーの長期アクセスキーを削除するか `[y/N]` で聞きます (Enter は削除しない。削除すると元に戻せません)。聞くのは、残っている手順が無く、管理者の権限の認証情報が IAM ユーザーで、`--profile` のプロファイルにアクセスキー (`AKIA` で始まるもの) があり、`config.env` の `AWS_PROFILE` が別のプロファイルに切り替わっているときだけです。端末でなければ聞かずに残します。削除に失敗しても setup は成功のままで、手で消すコマンドを表示します
+- AWS の認証情報が無い・切れているときは、理由と `mvm setup --profile <管理者>` を案内して止まります。ただし SSO の期限切れを端末で検知したときは、止まる前に `aws sso login --profile <プロファイル>` を実行するか `[Y/n]` で聞き、はいなら実行して同じ AWS の呼び出しを 1 回やり直します (`setup` 以外の AWS を呼ぶコマンドも同じです。聞くのは 1 回の実行につき 1 度だけで、断ると以後は聞きません。標準入力か標準エラーが端末でないとき、SSO のプロファイルでないときは聞かず、そのままエラーにします)
 - 認証の直後に `aws lambda-microvms list-managed-microvm-images` を 1 回呼び、失敗したら (AWS CLI が古い、またはリージョンが未対応) その理由と `aws --version` での確認を案内して止まります
 - 端末で、`DEFAULT_AGENT` / `DEFAULT_CLAUDE_AUTH` / `DEFAULT_CODEX_AUTH` が既定のまま (Claude の Pro/Max) で、その方式のシークレットがまだ無いときは、手順 1 の前に認証方式を番号で聞きます (1 Pro/Max、2 Anthropic の API キー、3 Amazon Bedrock、4 Codex の ChatGPT)。選んだ結果を `config.env` に書き、Enter は 1 です。すでに変えてあるときと、端末でないときは聞きません
 - 答えを読めない (標準入力が端末ではない) ときは、何もせずに止まります
@@ -100,7 +101,7 @@ mvm infra delete [--admin-profile <管理者のプロファイル>]    # スタ�
 - `--admin-profile`: そのコマンドの間だけ、そのプロファイルで AWS CLI を呼びます (`config.env` は書き換えません)。普段用のプロファイルを `config.env` に書いたまま管理者の `deploy` / `delete` をするときに使います。`config.env` の `AWS_PROFILE` は環境変数 `AWS_PROFILE` より優先されるので、PowerShell で `$env:AWS_PROFILE` を設定しても効きません。`--profile` は `operator` が作るプロファイルの名前なので、`deploy` / `delete` に付けるとエラーにして `--admin-profile` を案内します
 
 - `deploy`: CloudFormation のテンプレート (`INFRA_TEMPLATE=full` なら `infra/cloudformation.yaml`、`minimal` なら `infra/cloudformation-minimal.yaml`) を `config.env` の値で作成・更新します。予算アラート・キープアライブ・毎晩の自動停止などの設定は、変更後に `deploy` し直すと反映されます ([config.md](config.md))。前回の削除で残った Lambda 関数があると、先に知らせて止まります
-- `--sso`: `operator` で、IAM ユーザーとアクセスキーの代わりに、IAM Identity Center (SSO) の権限セット `pmva-operator` (`OperatorPolicyArn` のポリシーだけを付ける。セッション 8 時間。既にあれば使い回す) を作り、今の SSO ユーザー (`get-caller-identity` のロールの末尾の名前) にこのアカウントで割り当てます。管理者のプロファイルの `~/.aws/config` から `sso_region` と `sso_session` (または `sso_start_url`) を読み、`sso-admin` / `identitystore` は `sso_region` で呼びます。`provision-permission-set` でアカウントに反映し、プロファイル (既定 `pmva`。`sso_role_name = pmva-operator`) を足して `config.env` の `AWS_PROFILE` を切り替えます。インスタンスが無い・複数ある、ユーザーが見つからない、同じ名前のプロファイルが既にある、のときは何も作らずに止まります。途中で失敗したら、済んだことと、コンソールで行う残りの手順を表示します。`--user` は使いません
+- `--sso`: `operator` で、IAM ユーザーとアクセスキーの代わりに、IAM Identity Center (SSO) の権限セット `pmva-operator` (`OperatorPolicyArn` のポリシーだけを付ける。セッション 8 時間。既にあれば使い回す) を作り、今の SSO ユーザー (`get-caller-identity` のロールの末尾の名前) にこのアカウントで割り当てます。管理者のプロファイルの `~/.aws/config` から `sso_region` と `sso_session` (または `sso_start_url`) を読み、`sso-admin` / `identitystore` は `sso_region` で呼びます。ポリシーを新しく付けたときだけ (既に付いていれば飛ばす)、`provision-permission-set` で割り当て済みのアカウントに反映します。そのあとプロファイル (既定 `pmva`。`sso_role_name = pmva-operator`) を足して `config.env` の `AWS_PROFILE` を切り替えます。インスタンスが無い・複数ある、ユーザーが見つからない、同じ名前のプロファイルが既にある、のときは何も作らずに止まります。途中で失敗したら、済んだことと、コンソールで行う残りの手順を表示します。`--user` は使いません
 - `operator`: `pmva-operator` ポリシー (`OperatorPolicyArn`) だけを付けた IAM ユーザー (既定 `pmva-operator`。既にあればそのまま使う) とアクセスキーを作り、AWS CLI のプロファイル (既定 `pmva`) として `~/.aws/credentials` と `~/.aws/config` (`AWS_SHARED_CREDENTIALS_FILE` / `AWS_CONFIG_FILE` があればそこ) に書き足して、`config.env` の `AWS_PROFILE` をそのプロファイルに書き換えます。秘密のアクセスキーは画面にもコマンドライン引数にも出しません。同じ名前のプロファイルが既にあるときと、今使っているプロファイルと同じ名前のときは、何も作らずに止まります。ユーザーのアクセスキーが上限 (2 個) のときは、古いキーの消し方を表示して止まります
 - `delete`: 起動中のセッションがあると止まります (先に `mvm stop-all`)。終了処理中の VM を待ってからバケットを空にします。権限の拒否などで消せないリソースがあれば、そのリソースだけを残して残りを削除し、残したものと削除コマンドを表示します
 
