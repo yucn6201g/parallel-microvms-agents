@@ -6,6 +6,7 @@ AWS CLI はスタブ (tests/aws_stub.py) に差し替え、MicroVM 側の WebSoc
 
 import base64
 import hashlib
+import io
 import http.client
 import http.server
 import importlib.util
@@ -3929,6 +3930,71 @@ class DockerfileVersionsTest(unittest.TestCase):
             self.assertEqual(mvm.dockerfile_versions(p), {"CLAUDE_CODE_VERSION": "2.0.0", "CODEX_VERSION": "0.1.0"})
             with self.assertRaises(SystemExit):
                 mvm.set_dockerfile_versions(p, {"CODEX_VERSION": "1.0; rm -rf /"})
+
+
+class SetupTokenTest(unittest.TestCase):
+    """mvm setup が claude setup-token を代わりに実行し、出力からトークンを取り出して登録すること。"""
+
+    TOKEN = "sk-ant-oat01-" + "AbC_d-1234567890" * 6   # 本物に近い長さ (109 文字)
+
+    def test_extract(self):
+        t = self.TOKEN
+        ex = mvm.extract_oauth_token
+        self.assertEqual(ex(f"Your token:\n\n{t}\n\nStore this token securely.\n"), t)
+        self.assertEqual(ex(f"\x1b[1mYour token\x1b[0m\r\n\x1b[32m{t}\x1b[0m\r\n\r\nStore it\r\n"), t)
+        self.assertEqual(ex(f"\x1b]8;;https://x\x07link\x1b]8;;\x07\n{t[:50]}\n{t[50:80]}\n{t[80:]}\n\nStore it\n"), t, "折り返しをつなぐ")
+        self.assertEqual(ex(f"x {t[:50]}\r\n{t[50:]}\r\n"), t, "CRLF の折り返し")
+        self.assertEqual(ex(f"{t}\n\n{t}\n"), t, "同じ値が 2 回出ても 1 つ")
+        self.assertIsNone(ex("Login ok. Nothing else.\n"))
+        self.assertIsNone(ex(f"{t}\n{t}x\n"), "候補が 2 つ")
+        self.assertIsNone(ex("sk-ant-oat01-short\n"), "短すぎる")
+
+    def fake_claude(self, tmp, body, rc=0):
+        script = Path(tmp) / "fake.py"
+        script.write_text(f"import sys\n{body}\nsys.exit({rc})\n", encoding="utf-8")
+        return [sys.executable, str(script)]
+
+    def test_run_setup_token(self):
+        with tempfile.TemporaryDirectory() as t, mock.patch.object(mvm.sys, "stdout", io.TextIOWrapper(io.BytesIO())) as out:
+            ok = self.fake_claude(t, f"print('open https://x/login'); print({self.TOKEN[:60]!r}); print({self.TOKEN[60:]!r})")
+            self.assertEqual(mvm.run_setup_token(ok), self.TOKEN)
+            out.flush()
+            self.assertIn(b"https://x/login", out.buffer.getvalue(), "出力は端末にも流す")
+            self.assertIsNone(mvm.run_setup_token(self.fake_claude(t, f"print({self.TOKEN!r})", rc=1)), "終了コード 1")
+            self.assertIsNone(mvm.run_setup_token(self.fake_claude(t, "print('no token')")))
+            self.assertIsNone(mvm.run_setup_token([str(Path(t) / "none")]), "起動できない")
+
+    def run_auto(self, token, tty=True, answer=True):
+        calls, stored = [], []
+
+        def fake_aws(*args, **kw):
+            calls.append(args)
+            if args[1] == "create-secret":
+                stored.append(Path(args[args.index("--secret-string") + 1][len("file://"):]).read_text(encoding="utf-8"))
+            return None
+
+        with tempfile.TemporaryDirectory() as t, mock.patch.object(mvm, "STATE_DIR", Path(t)), \
+                mock.patch.dict(mvm.C, {"PMVA_PREFIX": "pmva"}), mock.patch.object(mvm, "aws", fake_aws), \
+                mock.patch.object(mvm.shutil, "which", return_value="claude"), \
+                mock.patch.object(mvm.sys.stdin, "isatty", return_value=tty), \
+                mock.patch.object(mvm, "ask", return_value=answer) as ask, \
+                mock.patch.object(mvm, "run_setup_token", return_value=token) as run, \
+                mock.patch.object(mvm, "log") as log:
+            result = mvm.setup_token_auto("pmva/claude-oauth-token")
+        return result, calls, stored, ask, run, log
+
+    def test_setup_registers_token_without_showing_it(self):
+        result, calls, stored, _, _, log = self.run_auto(self.TOKEN)
+        self.assertTrue(result)
+        self.assertEqual(stored, [self.TOKEN])
+        self.assertNotIn(self.TOKEN, " ".join(map(str, calls)), "値がコマンドライン引数に出ない")
+        self.assertNotIn(self.TOKEN, " ".join(str(c) for c in log.call_args_list), "ログに出ない")
+
+    def test_setup_falls_back_to_manual(self):
+        for kwargs in ({"token": None}, {"token": self.TOKEN, "tty": False}, {"token": self.TOKEN, "answer": False}):
+            result, calls, stored, _, _, _ = self.run_auto(**kwargs)
+            self.assertFalse(result, kwargs)
+            self.assertEqual(calls, [], "何も登録しない")
 
 
 class InstallScriptTest(unittest.TestCase):
