@@ -2681,6 +2681,26 @@ def cmd_stop_all(args):
     return 1 if save_failed or stop_failed else 0
 
 
+def check_remote_terminated(bucket, name):
+    """手元に記録の無いセッション (別の PC で起動したなど) が AWS で動いていれば止める。
+    VM が定期的に書く status/<名前>.json の microvmId で確かめる (status/ は 2 日で消える)。
+    shortcut: 起動直後で status をまだ書いていない VM は見落とす。名前から VM を引く API ができたら置き換える"""
+    out = aws("s3", "cp", "--only-show-errors", f"s3://{bucket}/status/{name}.json", "-", check=False, output=None)
+    try:
+        vid = json.loads(out).get("microvmId") if out else None
+    except (ValueError, AttributeError):
+        vid = None
+    if not vid:
+        return
+    r = lmv("get-microvm", "--microvm-identifier", vid, check=False)
+    if r is None and "ResourceNotFound" not in last_aws_error():
+        die(f"セッション {name} の状態を AWS から取得できません ({aws_error_hint(last_aws_error())})。"
+            "動いているかもしれないので削除を中止しました。mvm doctor で認証を確かめてから、もう一度実行してください")
+    if r and r.get("state", "TERMINATED") != "TERMINATED":
+        die(f"セッション {name} ({vid}) は AWS で終了していません (状態 {r.get('state')})。"
+            f"起動した PC で mvm stop {name} を実行してから、もう一度実行してください")
+
+
 def cmd_forget(args):
     """終了したセッションの記録 (S3 の保存と履歴、手元の json とトークン) を消す。"""
     if not args.names:
@@ -2694,6 +2714,9 @@ def cmd_forget(args):
         if session_path(n).exists() and not load_session(n).get("terminated"):
             die(f"セッション {n} は終了していません。先に mvm stop {n} を実行してください")
     bucket = stack_output("ArtifactBucketName")
+    for n in args.names:
+        if not session_path(n).exists():
+            check_remote_terminated(bucket, n)
     plan = []   # (名前, S3 の prefix, 手元のファイル)
     for n in args.names:
         prefixes = [f"s3://{bucket}/{d}/{n}/" for d in ("workspaces", "workspace-history")
