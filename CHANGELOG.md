@@ -7,6 +7,8 @@
 ### 追加
 
 - `mvm update [--check]`: git clone した mvm のフォルダを `git pull --ff-only` で最新にし、更新後のコードで `mvm doctor` を実行する。`infra deploy` や `image build` のやり直しは doctor の `!!` が知らせる (自動では実行しない)。`skills/` が変わり、手元に司令塔の skill が入っていれば `mvm orchestrator install` を実行するか聞く。未コミットの変更や上流が無いときは止まり、`--check` は新しいコミットの一覧だけ出す。実機の AWS では未確認
+- `mvm setup` の手順 3 で、`claude-oauth-token` が未登録なら `claude setup-token` を代わりに実行し、出力から取り出したトークンをそのまま登録する (端末から実行していて `claude` が PATH にあるとき)。端末の折り返しごと貼って 401 になる事故を防ぐ。取り出せない・失敗したときは、今までどおり手で貼る
+- AWS の SSO のログインが切れたとき、端末から実行していれば、案内を出して止まる代わりにその場で「`aws sso login --profile X` を実行しますか?」と聞く。はいなら `aws sso login` を実行し、成功したら元の処理を 1 回だけやり直す。断ったとき、端末でないとき、SSO でないプロファイルのとき、`mvm ui` の裏の処理では、今までどおり案内だけ出す。聞くのは 1 回の実行につき 1 度まで。実機では未確認
 
 ## [0.2.0] - 2026-11-30
 

@@ -123,7 +123,7 @@ mvm setup --profile admin
 |---|---|---|
 | 1 | AWS の土台 (S3・IAM ロール・ログなど) を作る (`mvm infra deploy`、約 2 分)。先に月の予算アラートを作るか聞かれる | なし。予算アラートが要るなら、月の金額 (USD) と通知先のメール。要らなければ Enter |
 | 2 | 普段使う IAM ユーザー `pmva-operator` (`pmva-operator` ポリシーだけを付ける) を作り、プロファイル `pmva` に切り替える (`mvm infra operator`)。SSO の管理者には聞かず、権限セットを作る案内を出す | なし (キーは画面に出ず、`~/.aws/credentials` にだけ書かれる) |
-| 3 | エージェントの認証情報を Secrets Manager に登録する (`mvm secret set`) | 既定の Claude Pro / Max なら、手元に Claude Code を入れて `claude setup-token` を実行し、表示されたトークン。GitHub のリポジトリで作業させるなら、対象リポジトリに絞った Fine-grained personal access token (Contents と Pull requests を Read and write)。GitHub を使わないなら `n` と答える |
+| 3 | エージェントの認証情報を Secrets Manager に登録する (`mvm secret set`) | 既定の Claude Pro / Max なら、手元に Claude Code を入れておく (`mvm setup` が `claude setup-token` を代わりに実行して登録するので、ブラウザでログインするだけ。うまくいかなければ、自分で実行して表示されたトークンを貼る)。GitHub のリポジトリで作業させるなら、対象リポジトリに絞った Fine-grained personal access token (Contents と Pull requests を Read and write)。GitHub を使わないなら `n` と答える |
 | 4 | SSH 鍵が無ければ作る (`ssh-keygen`) | なし (質問はすべて Enter で構いません) |
 | 5 | Claude Code / Codex 入りのイメージをビルドする (`mvm image build`、10〜20 分) | なし。待つだけ |
 | 6 | 手元に Claude Code / Codex があれば、司令塔の skill を入れる (`mvm orchestrator install`) | なし。入れると、手元の Claude Code に「README を MicroVM で要約させて」のように頼むだけで、mvm のコマンドを代わりに打ちます ([orchestrator.md](orchestrator.md)) |
@@ -190,7 +190,7 @@ mvm cost --actual --days 7
 | 症状 | 確認すること |
 |---|---|
 | `mvm` が見つからない | 手順 3 の後でターミナルを開き直したか。フォルダの中で `bin/mvm` (Windows は `.\bin\mvm.cmd`) なら動くか |
-| `mvm setup` / `mvm doctor` で「AWS 認証情報がありません」「AWS に接続できません」 | `mvm setup --profile` に渡した名前と、`aws configure` で付けたプロファイル名が同じか。SSO なら `aws sso login --profile admin` |
+| `mvm setup` / `mvm doctor` で「AWS 認証情報がありません」「AWS に接続できません」 | `mvm setup --profile` に渡した名前と、`aws configure` で付けたプロファイル名が同じか。SSO なら `aws sso login --profile admin` (端末から実行していて SSO の期限切れのときは、mvm がその場で「ログインしますか?」と聞くので、はいなら続けて動く) |
 | `mvm doctor` で「lambda-microvms に未対応」 | AWS CLI が古い。最新版に入れ直す |
 | `mvm setup` の `mvm infra deploy` で AccessDenied | 管理者のプロファイルで実行しているか (`mvm setup --profile admin`) |
 | `mvm up` で「メモリ上限を超えます」 | クォータで決まる台数まで起動している。`mvm ls` で確認して、使っていないものを止める ([setup.md](setup.md#前提の確認とクォータ)) |

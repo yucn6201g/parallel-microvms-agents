@@ -6,6 +6,7 @@ AWS CLI はスタブ (tests/aws_stub.py) に差し替え、MicroVM 側の WebSoc
 
 import base64
 import hashlib
+import io
 import http.client
 import http.server
 import importlib.util
@@ -362,6 +363,95 @@ class AwsProfileOverrideTest(unittest.TestCase):
         self.assertIn("PMVA_AWS_PROFILE=<名前>", hint)
         with mock.patch.dict(mvm.C, {"AWS_PROFILE": ""}):
             self.assertNotIn("--profile", mvm.aws_error_hint("Token has expired"))
+
+
+class AwsSsoAutoLoginTest(unittest.TestCase):
+    """SSO の期限切れを端末でその場で聞いて、ログインして 1 回だけやり直す。"""
+
+    EXPIRED = "Error loading SSO Token: Token has expired and refresh failed"
+
+    def setUp(self):
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        self.cfg = Path(d.name) / "awsconfig"
+        self.cfg.write_text("[profile sso-p]\nsso_session = s\n\n[profile key-p]\nregion = x\n", encoding="utf-8")
+        self.calls = []
+        self.logins = []
+        self.results = []   # aws の呼び出しごとの (returncode, stdout, stderr)
+        self.answers = []
+        self.login_rc = 0
+        for patcher in (
+            mock.patch.dict(os.environ, {"AWS_CONFIG_FILE": str(self.cfg)}),
+            mock.patch.dict(mvm.C, {"AWS_PROFILE": "sso-p", "AWS_REGION": "ap-northeast-1"}),
+            mock.patch.object(mvm, "_sso_asked", False),
+            mock.patch.object(mvm, "aws_bin", return_value="aws"),
+            mock.patch.object(mvm.subprocess, "run", side_effect=self.fake_run),
+            mock.patch.object(mvm, "aws_interactive", side_effect=self.fake_login),
+            mock.patch.object(mvm.sys.stdin, "isatty", return_value=True, create=True),
+            mock.patch.object(mvm.sys.stderr, "isatty", return_value=True, create=True),
+            mock.patch("builtins.input", side_effect=lambda prompt="": self.answers.pop(0)),
+        ):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def fake_run(self, cmd, **kw):
+        self.calls.append(cmd)
+        rc, out, err = self.results.pop(0)
+        return subprocess.CompletedProcess(cmd, rc, out, err)
+
+    def fake_login(self, *args):
+        self.logins.append(args)
+        return self.login_rc
+
+    def test_login_and_retry(self):
+        self.results = [(255, "", self.EXPIRED), (0, '{"ok": 1}', "")]
+        self.answers = [""]
+        self.assertEqual(mvm.aws("sts", "get-caller-identity"), {"ok": 1})
+        self.assertEqual(self.logins, [("sso", "login", "--profile", "sso-p")])
+        self.assertEqual(len(self.calls), 2)
+
+    def test_not_a_terminal_keeps_old_behavior(self):
+        self.results = [(255, "", self.EXPIRED)]
+        with mock.patch.object(mvm.sys.stdin, "isatty", return_value=False):
+            self.assertIsNone(mvm.aws("sts", "get-caller-identity", check=False))
+        self.assertEqual(self.logins, [])
+
+    def test_non_sso_profile_does_not_ask(self):
+        self.results = [(255, "", self.EXPIRED)]
+        with mock.patch.dict(mvm.C, {"AWS_PROFILE": "key-p"}):
+            self.assertIsNone(mvm.aws("sts", "get-caller-identity", check=False))
+        self.assertEqual(self.logins, [])
+
+    def test_other_thread_does_not_ask(self):
+        self.results = [(255, "", self.EXPIRED)]
+        out = []
+        t = threading.Thread(target=lambda: out.append(mvm.aws("sts", "get-caller-identity", check=False)))
+        t.start()
+        t.join()
+        self.assertEqual(out, [None])
+        self.assertEqual(self.logins, [])
+
+    def test_decline_then_never_ask_again(self):
+        self.results = [(255, "", self.EXPIRED), (255, "", self.EXPIRED)]
+        self.answers = ["n"]
+        self.assertIsNone(mvm.aws("sts", "get-caller-identity", check=False))
+        self.assertIsNone(mvm.aws("sts", "get-caller-identity", check=False))
+        self.assertEqual(self.logins, [])
+        self.assertEqual(self.answers, [])
+
+    def test_login_failure_dies_when_checked(self):
+        self.results = [(255, "", self.EXPIRED)]
+        self.answers = ["y"]
+        self.login_rc = 1
+        with self.assertRaises(SystemExit):
+            mvm.aws("sts", "get-caller-identity")
+        self.assertEqual(len(self.calls), 1)
+
+    def test_retry_failing_again_does_not_loop(self):
+        self.results = [(255, "", self.EXPIRED), (255, "", self.EXPIRED)]
+        self.answers = ["y"]
+        self.assertIsNone(mvm.aws("sts", "get-caller-identity", check=False))
+        self.assertEqual(len(self.logins), 1)
 
 
 class WsTargetTest(unittest.TestCase):
@@ -3929,6 +4019,71 @@ class DockerfileVersionsTest(unittest.TestCase):
             self.assertEqual(mvm.dockerfile_versions(p), {"CLAUDE_CODE_VERSION": "2.0.0", "CODEX_VERSION": "0.1.0"})
             with self.assertRaises(SystemExit):
                 mvm.set_dockerfile_versions(p, {"CODEX_VERSION": "1.0; rm -rf /"})
+
+
+class SetupTokenTest(unittest.TestCase):
+    """mvm setup が claude setup-token を代わりに実行し、出力からトークンを取り出して登録すること。"""
+
+    TOKEN = "sk-ant-oat01-" + "AbC_d-1234567890" * 6   # 本物に近い長さ (109 文字)
+
+    def test_extract(self):
+        t = self.TOKEN
+        ex = mvm.extract_oauth_token
+        self.assertEqual(ex(f"Your token:\n\n{t}\n\nStore this token securely.\n"), t)
+        self.assertEqual(ex(f"\x1b[1mYour token\x1b[0m\r\n\x1b[32m{t}\x1b[0m\r\n\r\nStore it\r\n"), t)
+        self.assertEqual(ex(f"\x1b]8;;https://x\x07link\x1b]8;;\x07\n{t[:50]}\n{t[50:80]}\n{t[80:]}\n\nStore it\n"), t, "折り返しをつなぐ")
+        self.assertEqual(ex(f"x {t[:50]}\r\n{t[50:]}\r\n"), t, "CRLF の折り返し")
+        self.assertEqual(ex(f"{t}\n\n{t}\n"), t, "同じ値が 2 回出ても 1 つ")
+        self.assertIsNone(ex("Login ok. Nothing else.\n"))
+        self.assertIsNone(ex(f"{t}\n{t}x\n"), "候補が 2 つ")
+        self.assertIsNone(ex("sk-ant-oat01-short\n"), "短すぎる")
+
+    def fake_claude(self, tmp, body, rc=0):
+        script = Path(tmp) / "fake.py"
+        script.write_text(f"import sys\n{body}\nsys.exit({rc})\n", encoding="utf-8")
+        return [sys.executable, str(script)]
+
+    def test_run_setup_token(self):
+        with tempfile.TemporaryDirectory() as t, mock.patch.object(mvm.sys, "stdout", io.TextIOWrapper(io.BytesIO())) as out:
+            ok = self.fake_claude(t, f"print('open https://x/login'); print({self.TOKEN[:60]!r}); print({self.TOKEN[60:]!r})")
+            self.assertEqual(mvm.run_setup_token(ok), self.TOKEN)
+            out.flush()
+            self.assertIn(b"https://x/login", out.buffer.getvalue(), "出力は端末にも流す")
+            self.assertIsNone(mvm.run_setup_token(self.fake_claude(t, f"print({self.TOKEN!r})", rc=1)), "終了コード 1")
+            self.assertIsNone(mvm.run_setup_token(self.fake_claude(t, "print('no token')")))
+            self.assertIsNone(mvm.run_setup_token([str(Path(t) / "none")]), "起動できない")
+
+    def run_auto(self, token, tty=True, answer=True):
+        calls, stored = [], []
+
+        def fake_aws(*args, **kw):
+            calls.append(args)
+            if args[1] == "create-secret":
+                stored.append(Path(args[args.index("--secret-string") + 1][len("file://"):]).read_text(encoding="utf-8"))
+            return None
+
+        with tempfile.TemporaryDirectory() as t, mock.patch.object(mvm, "STATE_DIR", Path(t)), \
+                mock.patch.dict(mvm.C, {"PMVA_PREFIX": "pmva"}), mock.patch.object(mvm, "aws", fake_aws), \
+                mock.patch.object(mvm.shutil, "which", return_value="claude"), \
+                mock.patch.object(mvm.sys.stdin, "isatty", return_value=tty), \
+                mock.patch.object(mvm, "ask", return_value=answer) as ask, \
+                mock.patch.object(mvm, "run_setup_token", return_value=token) as run, \
+                mock.patch.object(mvm, "log") as log:
+            result = mvm.setup_token_auto("pmva/claude-oauth-token")
+        return result, calls, stored, ask, run, log
+
+    def test_setup_registers_token_without_showing_it(self):
+        result, calls, stored, _, _, log = self.run_auto(self.TOKEN)
+        self.assertTrue(result)
+        self.assertEqual(stored, [self.TOKEN])
+        self.assertNotIn(self.TOKEN, " ".join(map(str, calls)), "値がコマンドライン引数に出ない")
+        self.assertNotIn(self.TOKEN, " ".join(str(c) for c in log.call_args_list), "ログに出ない")
+
+    def test_setup_falls_back_to_manual(self):
+        for kwargs in ({"token": None}, {"token": self.TOKEN, "tty": False}, {"token": self.TOKEN, "answer": False}):
+            result, calls, stored, _, _, _ = self.run_auto(**kwargs)
+            self.assertFalse(result, kwargs)
+            self.assertEqual(calls, [], "何も登録しない")
 
 
 class InstallScriptTest(unittest.TestCase):

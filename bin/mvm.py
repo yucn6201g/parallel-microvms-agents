@@ -255,6 +255,8 @@ def aws(*args, check=True, output="json", retries=5):
         time.sleep(min(2 ** attempt, 16))
     _last_aws_error.text = p.stderr if p.returncode != 0 else ""
     if p.returncode != 0:
+        if aws_sso_relogin(p.stderr):
+            return aws(*args, check=check, output=output, retries=retries)
         if check:
             if "ServiceQuotaExceededException" in p.stderr:
                 die(f"AWS のクォータを超えました: {p.stderr.strip()}\n"
@@ -268,6 +270,44 @@ def aws(*args, check=True, output="json", retries=5):
     if output == "json":
         return json.loads(out) if out else {}
     return out
+
+
+_sso_asked = False   # SSO のログインを聞くのは 1 プロセス 1 回 (断られたら以後は聞かない)
+
+
+def aws_sso_profile():
+    """使っているプロファイルが SSO (~/.aws/config に sso_session か sso_start_url がある) ならその名前、でなければ None。"""
+    name = C.get("AWS_PROFILE") or os.environ.get("AWS_PROFILE")
+    cfg = aws_profile_files()[1]
+    if not name or not cfg.exists():
+        return None
+    head = re.compile(rf"^\s*\[\s*(profile\s+)?{re.escape(name)}\s*\]")
+    inside = False
+    for line in cfg.read_text(encoding="utf-8", errors="replace").splitlines():
+        if line.lstrip().startswith("["):
+            inside = bool(head.match(line))
+        elif inside and re.match(r"\s*(sso_session|sso_start_url)\s*=", line):
+            return name
+    return None
+
+
+def aws_sso_relogin(err):
+    """SSO の期限切れを端末でその場で聞き、はいなら aws sso login を実行する。ログインできたら True (呼び出し側が 1 回やり直す)。
+
+    端末でない・メインスレッドでない (mvm ui の裏のスレッド)・SSO でない・すでに聞いた、のときは何もしない。
+    """
+    global _sso_asked
+    if (_sso_asked or not any(m in err for m in AWS_AUTH_EXPIRED)
+            or threading.current_thread() is not threading.main_thread()
+            or not (sys.stdin.isatty() and sys.stderr.isatty())):
+        return False
+    profile = aws_sso_profile()
+    if not profile:
+        return False
+    _sso_asked = True
+    if not ask(f"AWS の SSO のログインが切れています。aws sso login --profile {profile} を実行しますか?"):
+        return False
+    return aws_interactive("sso", "login", "--profile", profile) == 0
 
 
 def aws_interactive(*args):
@@ -1453,6 +1493,75 @@ def ask_line(prompt):
         return None
 
 
+OAUTH_TOKEN_PREFIX = "sk-ant-oat01-"
+ANSI_RE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-Z\\-_]")
+
+
+def extract_oauth_token(text):
+    """claude setup-token の出力から sk-ant-oat01- のトークンを 1 つ取り出す。取り出せない・あいまいなら None。
+
+    端末幅での折り返しは、直後の行がトークンの文字だけ (空白なし・空行でない) のときだけつなぐ。
+    shortcut: 折り返し位置が行内の空白だと拾えない。その場合は手で貼る流れに戻る。"""
+    lines = ANSI_RE.sub("", text).replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    found = set()
+    for i, line in enumerate(lines):
+        for m in re.finditer(re.escape(OAUTH_TOKEN_PREFIX) + r"[A-Za-z0-9_-]*", line):
+            token = m.group(0)
+            if m.end() == len(line.rstrip()):
+                for nxt in lines[i + 1:]:
+                    if not re.fullmatch(r"\s*[A-Za-z0-9_-]+\s*", nxt):
+                        break
+                    token += nxt.strip()
+            found.add(token)
+    if len(found) != 1:
+        return None
+    token = found.pop()
+    return token if len(token) >= 80 else None
+
+
+def run_setup_token(cmd):
+    """cmd (claude setup-token) を実行し、出力を端末にそのまま流しながら集めて、取り出したトークンを返す。
+    取り出せない・終了コードが 0 でないときは、理由を出して None。"""
+    try:
+        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    except OSError as e:
+        log(f"claude setup-token を起動できませんでした ({e})")
+        return None
+    chunks = []
+    while True:
+        chunk = proc.stdout.read1(4096)
+        if not chunk:
+            break
+        chunks.append(chunk)
+        sys.stdout.buffer.write(chunk)
+        sys.stdout.buffer.flush()
+    proc.stdout.close()
+    if proc.wait() != 0:
+        log(f"claude setup-token が終了コード {proc.returncode} で終わりました")
+        return None
+    token = extract_oauth_token(b"".join(chunks).decode("utf-8", errors="replace"))
+    if not token:
+        log("claude setup-token の出力からトークンを一意に取り出せませんでした")
+    return token
+
+
+def setup_token_auto(name):
+    """mvm setup 用。claude setup-token を代わりに実行してトークンを登録できたら True。
+    できない・断った・失敗したときは、理由を出して False (呼び出し側が手で貼る流れに戻る)。"""
+    claude = shutil.which("claude")
+    if not claude or not sys.stdin.isatty():
+        return False
+    if not ask("claude setup-token を実行して、表示されたトークンをそのまま登録しますか? (ブラウザでログインします)"):
+        return False
+    token = run_setup_token([claude, "setup-token"])
+    if not token:
+        log("自動での取得に失敗したので、手で貼る方法に戻ります")
+        return False
+    log(f"トークンを取り出しました ({token[:len(OAUTH_TOKEN_PREFIX)]}****)")
+    cmd_secret(argparse.Namespace(action="set", kind="claude-oauth-token", name=name, file=None, value=token))
+    return True
+
+
 def setup_auth_choice():
     """認証方式が既定 (claude + oauth-token。Pro/Max 前提) のままなら、番号で聞いて config.env に書く。"""
     if any(C[k] != DEFAULTS[k] for k in ("DEFAULT_AGENT", "DEFAULT_CLAUDE_AUTH", "DEFAULT_CODEX_AUTH")):
@@ -1592,6 +1701,8 @@ def cmd_setup(args):
             question = "GitHub のトークンを登録しますか? (n なら USE_GITHUB_TOKEN=false にして、GitHub を使わずに進めます)"
         else:
             question = f"mvm secret set {kind} を実行しますか?"
+        if kind == "claude-oauth-token" and setup_token_auto(name):
+            continue
         if ask(question):
             cmd_secret(argparse.Namespace(action="set", kind=kind, name=name, file=None))
         elif kind == "github-token":
@@ -1868,7 +1979,10 @@ def cmd_secret(args):
     if not name.startswith(allowed):
         die(f"{kind} のシークレット名は {' / '.join(a + '...' for a in allowed)} で始めてください"
             " (MicroVM の実行ロールが読めるのはその名前だけ)")
-    if args.file:
+    value = getattr(args, "value", None)   # mvm setup が claude setup-token の出力から取り出した値 (コマンドラインには載らない)
+    if value is not None:
+        pass
+    elif args.file:
         value = expand_path(args.file).read_text(encoding="utf-8")
     elif sys.stdin.isatty():
         value = getpass.getpass(f"{kind} の値を入力 (表示されません): ")
