@@ -13,7 +13,7 @@
 | [6](#6-1-台目を動かす) | 1 台目を動かす | 5 分 |
 | [7](#7-使い終わったら止める) | 使い終わったら止める | 1 分 |
 
-**費用の目安**: 4GB の MicroVM 1 台で 1 時間あたり約 $0.29 (税抜)。止めれば計算料金はかかりません。ほかに保存などの固定費が月 $4 前後です ([cost.md](cost.md))。
+**費用の目安**: 4GB の VM 1 台で 1 時間 約 $0.29 (税抜)。止めている間は計算料金がかかりません (詳しくは [cost.md](cost.md))。
 
 以下、コマンドは Windows (PowerShell) と macOS (ターミナル) で書き方が違うところだけ分けて書きます。分けていないものは両方で同じです。
 
@@ -37,8 +37,8 @@ AI エージェントに AWS を使わせるので、最初にアカウントの
 
 | 用意するもの | いつ使うか | 用意の仕方 |
 |---|---|---|
-| 手元の Claude Code | 既定の認証方式 (Claude Pro / Max) のトークンを作る (`claude setup-token`) | Claude Code を入れて、一度ログインしておく。Anthropic API キーや Amazon Bedrock などで使うなら不要 ([auth.md](auth.md)) |
-| GitHub の Personal Access Token | VM が GitHub のリポジトリを clone / push する | GitHub の Settings → Developer settings で Fine-grained personal access token を作る。対象リポジトリだけに絞り、Contents と Pull requests を Read and write にする。GitHub を使わないなら不要 ([auth.md](auth.md#github)) |
+| 手元の Claude Code | 既定の認証方式 (Claude Pro / Max) のトークンを作る | Claude Code を入れて、一度ログインしておく。API キーや Bedrock などで使うなら不要 ([auth.md](auth.md#サブスクリプション-oauth-token)) |
+| GitHub の Personal Access Token | VM が GitHub のリポジトリを clone / push する | 作り方と必要な権限は [auth.md](auth.md#github)。GitHub を使わないなら不要 |
 
 **Windows (PowerShell)**
 
@@ -122,18 +122,18 @@ mvm setup --profile admin
 | 順番 | やること | 聞かれたときに用意するもの |
 |---|---|---|
 | 1 | AWS の土台 (S3・IAM ロール・ログなど) を作る (`mvm infra deploy`、約 2 分)。先に月の予算アラートを作るか聞かれる | なし。予算アラートが要るなら、月の金額 (USD) と通知先のメール。要らなければ Enter |
-| 2 | 普段使う IAM ユーザー `pmva-operator` (`pmva-operator` ポリシーだけを付ける) を作り、プロファイル `pmva` に切り替える (`mvm infra operator`)。SSO の管理者には、代わりに `pmva-operator` ポリシーだけを付けた権限セットを作って自分に割り当て、プロファイル `pmva` に切り替えるか聞く (`mvm infra operator --sso`) | なし (キーは画面に出ず、`~/.aws/credentials` にだけ書かれる) |
-| 3 | エージェントの認証情報を Secrets Manager に登録する (`mvm secret set`) | 既定の Claude Pro / Max なら、手元に Claude Code を入れておく (`mvm setup` が `claude setup-token` を代わりに実行して登録するので、ブラウザでログインするだけ。うまくいかなければ、自分で実行して表示されたトークンを貼る)。GitHub のリポジトリで作業させるなら、対象リポジトリに絞った Fine-grained personal access token (Contents と Pull requests を Read and write)。GitHub を使わないなら `n` と答える |
+| 2 | 普段使う `pmva-operator` ポリシーだけの IAM ユーザーを作り、プロファイル `pmva` に切り替える (`mvm infra operator`)。SSO の管理者には、代わりに権限セットを作って切り替えるか聞く (`mvm infra operator --sso`)。詳しくは [setup.md](setup.md#操作用の-iam-ユーザー) | なし |
+| 3 | エージェントの認証情報を Secrets Manager に登録する (`mvm secret set`) | 既定の Claude Pro / Max なら、手元の Claude Code (ブラウザでログインするだけ。[auth.md](auth.md#サブスクリプション-oauth-token))。GitHub のリポジトリで作業させるなら、GitHub のトークン ([auth.md](auth.md#github))。GitHub を使わないなら `n` と答える |
 | 4 | SSH 鍵が無ければ作る (`ssh-keygen`) | なし (質問はすべて Enter で構いません) |
 | 5 | Claude Code / Codex 入りのイメージをビルドする (`mvm image build`、10〜20 分) | なし。待つだけ |
 | 6 | 手元に Claude Code / Codex があれば、司令塔の skill を入れる (`mvm orchestrator install`) | なし。入れると、手元の Claude Code に「README を MicroVM で要約させて」のように頼むだけで、mvm のコマンドを代わりに打ちます ([orchestrator.md](orchestrator.md)) |
 
 最後に `mvm doctor` で確かめ、「準備ができました」と出れば完了です。`config.env` の `AWS_PROFILE` は `pmva` に書き換わっています。
-`mvm doctor` の「同時に何台まで」の行も見ておきます。この台数まで並列に動かせます。足りなければ引き上げを申請します (審査に数日かかることがあります。[setup.md](setup.md#前提の確認とクォータ))。
+`mvm doctor` の「同時に何台まで」の行も見ておきます。この台数まで並列に動かせます。足りなければ引き上げを申請します ([setup.md](setup.md#前提の確認とクォータ))。
 
 - 値の入力は画面に表示されず、AWS Secrets Manager にだけ保存されます
 - 最初に認証方式を番号で聞かれます (1 Pro/Max、2 Anthropic の API キー、3 Amazon Bedrock、4 Codex の ChatGPT)。選んだ結果は `config.env` の `DEFAULT_AGENT` / `DEFAULT_CLAUDE_AUTH` / `DEFAULT_CODEX_AUTH` に書かれ、その方式に要る認証情報を聞かれます ([auth.md](auth.md))。それ以外の方式 (Mantle、ゲートウェイなど) は、先に `config.env` を書き換えておくと聞かれません
-- IAM Identity Center (SSO) で管理者になっている場合、2 番目は IAM ユーザーではなく権限セットを作るかを聞かれます (アクセスキーは作りません)。切り替えた後にログインが要ると言われたら `aws sso login --profile pmva` を実行し、もう一度 `mvm setup` を実行します。断った場合や自分でやる場合は、[setup.md](setup.md#操作用の-iam-ユーザー) の手順を使います
+- IAM Identity Center (SSO) で管理者になっている場合、2 番目は権限セットを作るかを聞かれます。切り替えた後にログインが要ると言われたら `aws sso login --profile pmva` を実行し、もう一度 `mvm setup` を実行します。断った場合や自分でやる場合は、[setup.md](setup.md#操作用の-iam-ユーザー) の手順を使います
 - 管理者で `mvm infra deploy` をやり直すときは `mvm infra deploy --admin-profile admin` のように付けます。`config.env` の `AWS_PROFILE` は環境変数 `AWS_PROFILE` より優先されるので、`$env:AWS_PROFILE` を設定しても切り替わりません
 - 手順 4-B で管理者のアクセスキーを作った場合、すべて済んだ最後に「このキーを今削除しますか? [y/N]」と聞かれます。`y` なら管理者のプロファイルで削除します (元に戻せません。消した後は、`~/.aws/credentials` の `[admin]` も消してかまいません)。Enter か `n` なら残るので、IAM コンソールから手で削除します。`mvm infra deploy` をやり直すときは、その都度キーを作って使い終わったら削除します
 
@@ -187,15 +187,4 @@ mvm cost --actual --days 7
 
 ## うまくいかないとき
 
-| 症状 | 確認すること |
-|---|---|
-| `mvm` が見つからない | 手順 3 の後でターミナルを開き直したか。フォルダの中で `bin/mvm` (Windows は `.\bin\mvm.cmd`) なら動くか |
-| `mvm setup` / `mvm doctor` で「AWS 認証情報がありません」「AWS に接続できません」 | `mvm setup --profile` に渡した名前と、`aws configure` で付けたプロファイル名が同じか。SSO なら `aws sso login --profile admin` (端末から実行していて SSO の期限切れのときは、mvm がその場で「ログインしますか?」と聞くので、はいなら続けて動く) |
-| `mvm doctor` で「lambda-microvms に未対応」 | AWS CLI が古い。最新版に入れ直す |
-| `mvm setup` の `mvm infra deploy` で AccessDenied | 管理者のプロファイルで実行しているか (`mvm setup --profile admin`) |
-| `mvm up` で「メモリ上限を超えます」 | クォータで決まる台数まで起動している。`mvm ls` で確認して、使っていないものを止める ([setup.md](setup.md#前提の確認とクォータ)) |
-| `mvm peek` で bootstrap が `failed` | 手順 5 でシークレットを登録したか (`mvm secret ls`)。`mvm shell test-01` で入って `cat ~agent/.pmva/bootstrap.log` |
-| `mvm ssh` で「SSH 公開鍵なしで起動されています」 | 手順 5 で SSH 鍵を作ったか。作った後に `mvm renew test-01` で起動し直す (それまでは `mvm shell test-01` で入れる) |
-| プロファイル `pmva` に切り替えた後に `mvm image build` や `mvm up` で AccessDenied | `pmva-operator` ポリシーに足りない権限がある (普段の操作はこのポリシーだけで通ることを確認済み。新しい機能で足りないことがある)。`mvm infra deploy` をやり直していなければ管理者のプロファイルでやり直し、それでも出るならエラーに出た操作を [setup.md](setup.md#操作用の-iam-ユーザー) の手順で追加する |
-
-ほかの症状は [troubleshooting.md](troubleshooting.md) を参照してください。
+症状ごとの確認方法は [troubleshooting.md](troubleshooting.md) にあります。

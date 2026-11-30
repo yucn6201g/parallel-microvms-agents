@@ -29,7 +29,7 @@ flowchart LR
 - **並列に動かす**: `mvm fleet 3 --prompts-file tasks.txt` で、1 台に 1 つずつタスクを渡して起動する。台ごとに作業ブランチ (`pmva/<名前>`) が分かれる
 - **手元から様子を見る・指示する**: `mvm peek` (画面の末尾)、`mvm wait` (応答が終わるまで待つ)、`mvm result` (最後の応答)、`mvm follow` (推論の過程)、`mvm send` (指示を送る)、`mvm ssh` (画面に入って操作する)、VS Code の Remote-SSH
 - **PC を閉じても続ける**: 作業中の VM は AWS 側のキープアライブが起こし続け、作業が終わればしばらくして一時停止する
-- **8 時間の寿命を越える**: ワークスペースを S3 に保存し、`mvm renew` で新しい VM に移る
+- **8 時間の寿命を越える**: `mvm renew` で新しい VM に移る ([docs/usage.md](docs/usage.md#8-時間を超えて続ける))
 - **手元のエージェントを司令塔にする**: 手元の Claude Code / Codex に skill を入れ、タスクの分割・起動・結果の確認を任せる ([docs/orchestrator.md](docs/orchestrator.md))
 - **認証方式を選べる**: Claude のサブスクリプション、API キー、Amazon Bedrock、Claude Platform on AWS、ChatGPT アカウント、社内の LLM ゲートウェイなど ([docs/auth.md](docs/auth.md))
 - **費用を抑える**: 毎晩の自動停止、予算アラート、`mvm cost` での試算と実績の確認 ([docs/cost.md](docs/cost.md))
@@ -49,7 +49,7 @@ mvm stop test-01                  # 保存してから止める
 
 AWS の土台を作るところだけを管理者で行い、普段は `mvm setup` が作る権限を絞った IAM ユーザーで使います。AI エージェントに AWS を使わせるので、ルートユーザーの MFA と予算アラートを最初に設定してください (quickstart の手順 1)。
 
-費用の目安は、4GB の MicroVM 1 台で 1 時間あたり約 $0.29 (税抜) です。止めている間は計算料金がかかりません ([docs/cost.md](docs/cost.md))。
+費用の目安は 4GB の VM 1 台で 1 時間 約 $0.29 (税抜) で、止めている間は計算料金がかかりません (詳しくは [docs/cost.md](docs/cost.md))。
 
 ## ドキュメント
 
@@ -80,8 +80,8 @@ AWS の土台を作るところだけを管理者で行い、普段は `mvm setu
 ## 注意点
 
 - Lambda MicroVMs は 2026 年 6 月に提供が始まったサービスです。東京リージョンの実機で主な機能を確かめていますが、未確認の項目もあります ([poc-checklist.md](docs/poc-checklist.md))
-- 同時に動かせる台数は、AWS アカウントの MicroVM メモリのクォータで決まります。8GB なら 4GB の VM が 2 台です。`mvm doctor` で確認できます
-- MicroVM の寿命は最大 8 時間です。成果物は git に push するか、`mvm save` で S3 に残してください
+- 同時に動かせる台数は、AWS アカウントのクォータで決まります。`mvm doctor` で確認できます ([docs/setup.md](docs/setup.md#前提の確認とクォータ))
+- MicroVM の寿命は最大 8 時間です。成果物は git に push するか、`mvm save` で S3 に残してください ([docs/usage.md](docs/usage.md#8-時間を超えて続ける))
 - VM の中のエージェントは sudo を使えません。OS のパッケージは `IMAGE_EXTRA_PACKAGES` でイメージに入れます
 - 料金は変わることがあります。AWS の料金ページで最新の単価を確認してください
 
