@@ -377,7 +377,7 @@ SSO の期限切れの再ログイン (#105)、`claude setup-token` の自動登
 | 項目 | 結果 / メモ |
 |---|---|
 | 実行日 / AWS CLI バージョン | 2026-10-28 / aws-cli 1.46.2 (botocore 1.43.62)。Claude Code のクラウドセッション (Linux) から実行 |
-| 手元 PC の OS / Python バージョン | Linux (クラウドセッション) / Python 3.13。Windows / macOS は未確認 (C2) |
+| 手元 PC の OS / Python バージョン | Linux (クラウドセッション) / Python 3.13。Windows 11 は 2026-11-20〜22 に確認 (C2)。macOS は未確認 |
 | ベースイメージ ARN | `arn:aws:lambda:ap-northeast-1:aws:microvm-image:al2023-1` |
 | スナップショットサイズ (メモリ / ディスク) | 約 713MB / 約 25MB (イメージ本体約 2.8GB) |
 | 起動時間 (run → ready) | run-microvm 約 4 秒、bootstrap ready まで 9〜10 秒。サスペンドからの自動レジュームは 1.4 秒 |
