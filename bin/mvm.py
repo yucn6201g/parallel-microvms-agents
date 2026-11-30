@@ -11,6 +11,7 @@
 import argparse
 import base64
 import collections
+import configparser
 import csv
 import difflib
 import errno
@@ -1315,6 +1316,8 @@ def use_admin_profile(name):
 
 
 def cmd_infra(args):
+    if getattr(args, "sso", False) and args.action != "operator":
+        die("--sso は operator だけで使えます")
     if getattr(args, "profile", None) and args.action != "operator":
         die("--profile は operator が作るプロファイルの名前です。deploy / delete を管理者のプロファイルで実行するには "
             f"--admin-profile {args.profile} を使ってください")
@@ -1343,6 +1346,8 @@ def cmd_infra(args):
         log("普段使う IAM ユーザーは mvm infra operator で作れます "
             "(既にあるユーザー / ロールを使うなら、OperatorPolicyArn のポリシーをアタッチしてください)")
     elif args.action == "operator":
+        if getattr(args, "sso", False):
+            return infra_operator_sso(args.profile or "pmva")
         return infra_operator(args.user, args.profile or "pmva")
     elif args.action == "outputs":
         (STATE_DIR / "stack-outputs.json").unlink(missing_ok=True)
@@ -1460,6 +1465,134 @@ def infra_operator(user, profile):
     log("10 秒ほど待ってから mvm doctor で確かめてください (新しいキーが使えるまで少しかかります)")
     log("管理者のアクセスキーをこのために作った場合は、IAM コンソールから削除してください。"
         "infra deploy をやり直すときは mvm infra deploy --admin-profile <管理者のプロファイル> を使います")
+    return 0
+
+
+SSO_PERMISSION_SET = "pmva-operator"
+SSO_MANUAL = "残りは IAM Identity Center のコンソールで行ってください (docs/setup.md「操作用の IAM ユーザー」の SSO の手順)"
+
+
+def sso_profile_settings(name):
+    """~/.aws/config の管理者のプロファイルの SSO 設定 (sso_session があれば [sso-session ...] の値も含む)。無ければ空の辞書。"""
+    cp = configparser.RawConfigParser(strict=False)
+    try:
+        cp.read(aws_profile_files()[1], encoding="utf-8")
+    except (OSError, configparser.Error):
+        return {}
+    section = "default" if name == "default" else f"profile {name}"
+    if not cp.has_section(section):
+        return {}
+    d = dict(cp.items(section))
+    if cp.has_section(f"sso-session {d.get('sso_session')}"):
+        for k, v in cp.items(f"sso-session {d['sso_session']}"):
+            d.setdefault(k, v)
+    return d
+
+
+def infra_operator_sso(profile):
+    """IAM Identity Center (SSO) の版の infra_operator。pmva-operator ポリシーだけを付けた権限セットを作り、今の SSO ユーザーに
+    このアカウントで割り当て、AWS CLI のプロファイルを足して config.env の AWS_PROFILE を切り替える。管理者のプロファイルで実行する。"""
+    admin = C["AWS_PROFILE"] or os.environ.get("AWS_PROFILE", "")
+    if not admin:
+        die("管理者の SSO のプロファイルが分かりません。mvm infra operator --sso --admin-profile <管理者のプロファイル> で実行してください")
+    if profile == admin:
+        die(f"プロファイル {profile} は今使っている (管理者の) プロファイルです。--profile で別の名前を指定してください")
+    if aws_profile_exists(profile):
+        die(f"AWS CLI のプロファイル {profile} は既にあります ({' / '.join(str(p) for p in aws_profile_files())})。"
+            f"--profile で別の名前を指定するか、そのプロファイルを使うなら config.env に AWS_PROFILE={profile} を書いてください")
+    sso = sso_profile_settings(admin)
+    region = sso.get("sso_region")
+    if not region or not (sso.get("sso_session") or sso.get("sso_start_url")):
+        die(f"プロファイル {admin} の SSO の設定 (sso_region と sso_session または sso_start_url) を {aws_profile_files()[1]} から読めません。"
+            f"aws configure sso --profile {admin} で作った管理者のプロファイルで実行してください。{SSO_MANUAL}")
+    ident = aws("sts", "get-caller-identity")
+    m = re.search(r"assumed-role/AWSReservedSSO_[^/]+/(.+)$", ident.get("Arn", ""))
+    if not m:
+        die(f"プロファイル {admin} は SSO のロールではありません ({ident.get('Arn')})。IAM ユーザーなら --sso を付けずに "
+            "mvm infra operator を実行してください")
+    username, account = m.group(1), ident["Account"]
+    policy = stack_output("OperatorPolicyArn")
+    ppath, _, pname = policy.partition(":policy")[2].rpartition("/")   # "/pmva-operator" -> ("", "pmva-operator")
+    done = []
+
+    def fail_msg(what, why):
+        return f"{what}{': ' + why if why else ''}\n  済んだこと: {'、'.join(done) or 'まだ何も作っていません'}\n  {SSO_MANUAL}"
+
+    def call(what, *args, tolerate=None):
+        r = aws(*args, "--region", region, check=False)
+        if r is None and not (tolerate and tolerate in last_aws_error()):
+            die(fail_msg(f"{what}に失敗しました", aws_error_hint(last_aws_error())))
+        return r
+
+    def wait(what, key, *args):   # 非同期の依頼が終わるまで、5 秒おきに最長 2 分
+        for _ in range(24):
+            st = call(what, *args)[key]
+            if st["Status"] == "SUCCEEDED":
+                return
+            if st["Status"] == "FAILED":
+                die(fail_msg(f"{what}が失敗しました", st.get("FailureReason", "")))
+            time.sleep(5)
+        die(fail_msg(f"{what}が 2 分たっても終わりません", "IAM Identity Center のコンソールで状態を確かめてください"))
+
+    instances = call("IAM Identity Center の確認", "sso-admin", "list-instances")["Instances"]
+    if len(instances) != 1:
+        die(fail_msg("IAM Identity Center のインスタンスが " + (
+            f"複数あります ({len(instances)} 個)。mvm では選べません" if instances else
+            "見つかりません。sso_region のリージョンで有効にしてあるか確かめてください"), ""))
+    inst, store = instances[0]["InstanceArn"], instances[0]["IdentityStoreId"]
+    users = call("ユーザーの検索", "identitystore", "list-users", "--identity-store-id", store,
+                 "--filters", f"AttributePath=UserName,AttributeValue={username}")["Users"]
+    if not users:
+        die(fail_msg(f"IAM Identity Center にユーザー {username} が見つかりません", ""))
+    uid = users[0]["UserId"]
+
+    ps = None
+    for arn in call("権限セットの検索", "sso-admin", "list-permission-sets", "--instance-arn", inst)["PermissionSets"]:
+        d = call("権限セットの確認", "sso-admin", "describe-permission-set", "--instance-arn", inst, "--permission-set-arn", arn)
+        if d["PermissionSet"]["Name"] == SSO_PERMISSION_SET:
+            ps = arn
+            break
+    if ps:
+        log(f"権限セット {SSO_PERMISSION_SET} は既にあるので、そのまま使います")
+    else:
+        ps = call("権限セットの作成", "sso-admin", "create-permission-set", "--instance-arn", inst, "--name", SSO_PERMISSION_SET,
+                  "--description", "mvm の普段の操作 (pmva-operator ポリシーだけ)", "--session-duration", "PT8H")["PermissionSet"]["PermissionSetArn"]
+        done.append(f"権限セット {SSO_PERMISSION_SET} を作成")
+        log(f"権限セット {SSO_PERMISSION_SET} を作りました")
+    attached = call("ポリシーの付与", "sso-admin", "attach-customer-managed-policy-reference-to-permission-set", "--instance-arn", inst,
+                    "--permission-set-arn", ps, "--customer-managed-policy-reference", f"Name={pname},Path={ppath}/",
+                    tolerate="ConflictException") is not None   # 付いていれば Conflict (None) → 飛ばす
+    if attached:
+        done.append(f"ポリシー {pname} を付与")
+    assigned = call("割り当ての確認", "sso-admin", "list-account-assignments", "--instance-arn", inst, "--account-id", account,
+                    "--permission-set-arn", ps)["AccountAssignments"]
+    if any(x["PrincipalType"] == "USER" and x["PrincipalId"] == uid for x in assigned):
+        log(f"{username} への割り当ては済んでいます")
+    else:
+        r = call("割り当て", "sso-admin", "create-account-assignment", "--instance-arn", inst, "--target-id", account,
+                 "--target-type", "AWS_ACCOUNT", "--permission-set-arn", ps, "--principal-type", "USER", "--principal-id", uid)
+        wait("割り当て", "AccountAssignmentCreationStatus", "sso-admin", "describe-account-assignment-creation-status",
+             "--instance-arn", inst, "--account-assignment-creation-request-id", r["AccountAssignmentCreationStatus"]["RequestId"])
+        done.append(f"{username} への割り当て")
+    if attached:   # ポリシーを付け直したときは、割り当て済みのアカウントにも反映する
+        r = call("権限セットの反映", "sso-admin", "provision-permission-set", "--instance-arn", inst, "--permission-set-arn", ps,
+                 "--target-type", "ALL_PROVISIONED_ACCOUNTS")
+        wait("権限セットの反映", "PermissionSetProvisioningStatus", "sso-admin", "describe-permission-set-provisioning-status",
+             "--instance-arn", inst, "--provision-permission-set-request-id", r["PermissionSetProvisioningStatus"]["RequestId"])
+        done.append("アカウントへの反映")
+
+    items = ([("sso_session", sso["sso_session"])] if sso.get("sso_session")
+             else [("sso_start_url", sso["sso_start_url"]), ("sso_region", region)])
+    conf = aws_profile_files()[1]
+    try:
+        append_ini_section(conf, f"profile {profile}",
+                           items + [("sso_account_id", account), ("sso_role_name", SSO_PERMISSION_SET), ("region", C["AWS_REGION"])])
+    except OSError as e:
+        die(f"{conf} に書けませんでした ({e.strerror})。権限セットは作ってあるので、"
+            f"aws configure sso --profile {profile} でロール {SSO_PERMISSION_SET} のプロファイルを作ってください")
+    set_config_value("AWS_PROFILE", profile)
+    log(f"AWS CLI のプロファイル {profile} (権限セット {SSO_PERMISSION_SET}) を書き、config.env を AWS_PROFILE={profile} に切り替えました")
+    log(f"ログインが要るときは aws sso login --profile {profile} を実行し、mvm doctor で確かめてください")
     return 0
 
 
@@ -1712,9 +1845,25 @@ def cmd_setup(args):
         pending.append(f"プロファイル {profile} が管理者権限です。IAM コンソールで、そのユーザーに pmva-operator ポリシーだけを付けてください")
         log("!! " + pending[-1])
     elif "assumed-role/AWSReservedSSO_" in ident.get("Arn", ""):   # 長期のアクセスキーを作らせない (docs/setup.md)
-        pending.append("SSO では、IAM Identity Center で pmva-operator ポリシーを付けた権限セットを作り、そのプロファイルを "
-                       "config.env の AWS_PROFILE に書いてください (docs/setup.md「操作用の IAM ユーザー」)")
-        log("!! " + pending[-1])
+        if ask(f"今は SSO の管理者の権限です。普段の操作用に、pmva-operator ポリシーだけを付けた権限セットを作り、あなたのユーザーに割り当てて、"
+               f"プロファイル {profile} に切り替えますか?"):
+            if aws_profile_exists(profile):
+                set_config_value("AWS_PROFILE", profile)
+                log(f"既にあるプロファイル {profile} に切り替えました")
+            else:
+                infra_operator_sso(profile)
+            C["AWS_PROFILE"] = profile
+            for _ in range(3):   # SSO は aws sso login が要ることがある
+                if aws("sts", "get-caller-identity", check=False):
+                    break
+                time.sleep(5)
+            else:
+                die(f"プロファイル {profile} の認証情報がまだ使えません: {aws_error_hint(last_aws_error())}\n"
+                    f"  aws sso login --profile {profile} を実行してから mvm setup をもう一度実行してください")
+        else:
+            pending.append("SSO では、mvm infra operator --sso で pmva-operator ポリシーだけを付けた権限セットを作り、プロファイル pmva に切り替えてください "
+                           "(自分で作るなら docs/setup.md「操作用の IAM ユーザー」。権限セットを作ったら、そのプロファイルを config.env の AWS_PROFILE に書く)")
+            log("!! " + pending[-1])
     elif ask(f"今は管理者の権限です。普段の操作用に、pmva-operator ポリシーだけを付けたユーザー {user} を作り、"
              f"プロファイル {profile} に切り替えますか?"):
         if aws_profile_exists(profile):
@@ -5100,6 +5249,8 @@ def build_parser():
     x.add_argument("action", choices=("deploy", "outputs", "delete", "operator"))
     x.add_argument("--user", default="pmva-operator", help="operator: 作る IAM ユーザー名 (既定 pmva-operator)")
     x.add_argument("--profile", help="operator: 書き込む AWS CLI のプロファイル名 (既定 pmva)")
+    x.add_argument("--sso", action="store_true", help="operator: IAM ユーザーではなく、IAM Identity Center (SSO) の権限セット "
+                                                      "pmva-operator を作って今のユーザーに割り当てる")
     x.add_argument("--admin-profile", help="deploy / delete / operator: このコマンドの間だけ、この管理者の "
                                            "AWS CLI のプロファイルで実行する (config.env の AWS_PROFILE は変えない)")
     x.set_defaults(func=cmd_infra)

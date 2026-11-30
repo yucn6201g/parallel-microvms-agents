@@ -35,7 +35,7 @@ mvm setup [--profile <プロファイル名>]
 | 順番 | 済んでいないと判断するとき | 実行すること |
 |---|---|---|
 | 1 | スタック (`STACK_NAME`) が無い | 端末なら先に月の予算アラート (`BUDGET_MONTHLY_USD` が 0 のときだけ。金額と通知先を聞いて `config.env` に書く。Enter で作らない) を聞き、`mvm infra deploy`。断ると中止する。スタックがあれば、`mvm doctor` と同じ確認の結果 (テンプレートとの違いなど) を表示するだけ。deploy のやり直しが要るときは、そのまま打てる `mvm infra deploy --admin-profile ...` を残りの手順に出す |
-| 2 | 今の認証情報がルートユーザーか管理者権限 (`AdministratorAccess`) | `mvm infra operator` (ユーザー `pmva-operator`、プロファイル `pmva`)。プロファイル `pmva` が既にあれば、作らずに `config.env` をそれに切り替える。切り替えた後、新しいキーが使えるまで最長 1 分待つ。認証情報が SSO (`AWSReservedSSO_` のロール) のときは長期のアクセスキーを作らず、権限セットを作って `AWS_PROFILE` に書く案内を残りの手順に出す |
+| 2 | 今の認証情報がルートユーザーか管理者権限 (`AdministratorAccess`) | `mvm infra operator` (ユーザー `pmva-operator`、プロファイル `pmva`)。プロファイル `pmva` が既にあれば、作らずに `config.env` をそれに切り替える。切り替えた後、新しいキーが使えるまで最長 1 分待つ。認証情報が SSO (`AWSReservedSSO_` のロール) のときは長期のアクセスキーを作らず、`mvm infra operator --sso` と同じ権限セットの作成とプロファイルの切り替えを聞く (断ると、その案内を残りの手順に出す。切り替えた後に認証情報を取れなければ、`aws sso login --profile pmva` を案内して止まる) |
 | 3 | 既定の認証方式・`USE_GITHUB_TOKEN`・`NOTIFY_WEBHOOK` に要るシークレットが無い | 値の用意のしかたを表示して `mvm secret set <kind>`。`github-token` を断ると `config.env` を `USE_GITHUB_TOKEN=false` にする |
 | 4 | `SSH_PUBLIC_KEY_FILE` が無い | `ssh-keygen -t ed25519` (`ssh-keygen` があるときだけ) |
 | 5 | イメージ (`IMAGE_NAME`) が無いか、使える版が無いか、`image/` や設定が最後のビルドから変わった | `mvm image build` |
@@ -93,13 +93,14 @@ mvm 自身 (git clone したフォルダ) を上流の最新にして、更新�
 ```bash
 mvm infra deploy [--admin-profile <管理者のプロファイル>]    # スタックを作成・更新する (管理者の権限で実行)
 mvm infra outputs    # スタックの出力 (バケット名、ロールの ARN、OperatorPolicyArn など) を表示する
-mvm infra operator [--user <IAM ユーザー名>] [--profile <プロファイル名>] [--admin-profile <管理者のプロファイル>]   # 普段使う IAM ユーザーを作る (管理者の権限で実行)
+mvm infra operator [--user <IAM ユーザー名>] [--profile <プロファイル名>] [--sso] [--admin-profile <管理者のプロファイル>]   # 普段使う IAM ユーザー (--sso なら SSO の権限セット) を作る (管理者の権限で実行)
 mvm infra delete [--admin-profile <管理者のプロファイル>]    # スタックと S3 バケットの中身を削除する (確認あり)
 ```
 
 - `--admin-profile`: そのコマンドの間だけ、そのプロファイルで AWS CLI を呼びます (`config.env` は書き換えません)。普段用のプロファイルを `config.env` に書いたまま管理者の `deploy` / `delete` をするときに使います。`config.env` の `AWS_PROFILE` は環境変数 `AWS_PROFILE` より優先されるので、PowerShell で `$env:AWS_PROFILE` を設定しても効きません。`--profile` は `operator` が作るプロファイルの名前なので、`deploy` / `delete` に付けるとエラーにして `--admin-profile` を案内します
 
 - `deploy`: CloudFormation のテンプレート (`INFRA_TEMPLATE=full` なら `infra/cloudformation.yaml`、`minimal` なら `infra/cloudformation-minimal.yaml`) を `config.env` の値で作成・更新します。予算アラート・キープアライブ・毎晩の自動停止などの設定は、変更後に `deploy` し直すと反映されます ([config.md](config.md))。前回の削除で残った Lambda 関数があると、先に知らせて止まります
+- `--sso`: `operator` で、IAM ユーザーとアクセスキーの代わりに、IAM Identity Center (SSO) の権限セット `pmva-operator` (`OperatorPolicyArn` のポリシーだけを付ける。セッション 8 時間。既にあれば使い回す) を作り、今の SSO ユーザー (`get-caller-identity` のロールの末尾の名前) にこのアカウントで割り当てます。管理者のプロファイルの `~/.aws/config` から `sso_region` と `sso_session` (または `sso_start_url`) を読み、`sso-admin` / `identitystore` は `sso_region` で呼びます。`provision-permission-set` でアカウントに反映し、プロファイル (既定 `pmva`。`sso_role_name = pmva-operator`) を足して `config.env` の `AWS_PROFILE` を切り替えます。インスタンスが無い・複数ある、ユーザーが見つからない、同じ名前のプロファイルが既にある、のときは何も作らずに止まります。途中で失敗したら、済んだことと、コンソールで行う残りの手順を表示します。`--user` は使いません
 - `operator`: `pmva-operator` ポリシー (`OperatorPolicyArn`) だけを付けた IAM ユーザー (既定 `pmva-operator`。既にあればそのまま使う) とアクセスキーを作り、AWS CLI のプロファイル (既定 `pmva`) として `~/.aws/credentials` と `~/.aws/config` (`AWS_SHARED_CREDENTIALS_FILE` / `AWS_CONFIG_FILE` があればそこ) に書き足して、`config.env` の `AWS_PROFILE` をそのプロファイルに書き換えます。秘密のアクセスキーは画面にもコマンドライン引数にも出しません。同じ名前のプロファイルが既にあるときと、今使っているプロファイルと同じ名前のときは、何も作らずに止まります。ユーザーのアクセスキーが上限 (2 個) のときは、古いキーの消し方を表示して止まります
 - `delete`: 起動中のセッションがあると止まります (先に `mvm stop-all`)。終了処理中の VM を待ってからバケットを空にします。権限の拒否などで消せないリソースがあれば、そのリソースだけを残して残りを削除し、残したものと削除コマンドを表示します
 
