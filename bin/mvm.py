@@ -1493,6 +1493,50 @@ def ask_line(prompt):
         return None
 
 
+def ask_no(prompt):
+    """[y/N] で聞く (Enter は「いいえ」。取り消せない操作用)。端末ではない・答えを読めないときは聞かずに False。"""
+    return (ask_line(f"{prompt} [y/N] ") or "").lower() in ("y", "yes")
+
+
+def profile_access_key_id(name):
+    """AWS CLI のプロファイルに書いてある長期のアクセスキー ID (AKIA で始まるもの)。無ければ None。"""
+    import configparser
+    creds, conf = aws_profile_files()
+    for path, section in ((creds, name), (conf, f"profile {name}")):
+        cp = configparser.RawConfigParser()
+        try:
+            cp.read(path, encoding="utf-8")
+        except (OSError, configparser.Error):
+            continue
+        key_id = cp.get(section, "aws_access_key_id", fallback="").strip()
+        if key_id.startswith("AKIA"):
+            return key_id
+    return None
+
+
+def setup_offer_delete_admin_key(args, arn, was_admin, pending):
+    """setup が全部済んだ後、使った管理者の IAM ユーザーの長期アクセスキーを消すか聞く (既定は消さない)。
+    失敗しても setup は成功のまま、手で消す方法を出す。"""
+    m = re.fullmatch(r"arn:aws:iam::\d+:user/(?:.*/)?([^/]+)", arn)
+    if not (args.profile and was_admin and m and not pending and C["AWS_PROFILE"] != args.profile):
+        return
+    user, key_id = m.group(1), profile_access_key_id(args.profile)
+    if not key_id:
+        return
+    if not ask_no(f"管理者のアクセスキー {key_id} (IAM ユーザー {user}) を今削除しますか? 削除すると元に戻せません。"
+                  f"infra deploy をやり直すときは、その都度キーを作り直して mvm infra deploy --admin-profile {args.profile} を使います。"):
+        log(f"残したままです。漏れたときの影響が大きいので、使い終わったら IAM コンソールから {user} のアクセスキー {key_id} を削除してください")
+        return
+    saved, C["AWS_PROFILE"] = C["AWS_PROFILE"], args.profile   # 削除は管理者のプロファイルで呼ぶ (config.env は変えない)
+    try:
+        r = aws("iam", "delete-access-key", "--user-name", user, "--access-key-id", key_id, check=False, output=None)
+    finally:
+        C["AWS_PROFILE"] = saved
+    if r is None:
+        log(f"アクセスキーを削除できませんでした: {aws_error_hint(last_aws_error())}\n"
+            f"  管理者の権限で手で削除してください: aws iam delete-access-key --user-name {user} --access-key-id {key_id}")
+        return
+    log(f"アクセスキー {key_id} を削除しました。AWS CLI の認証情報のファイルの [{args.profile}] はもう使えないので、消してかまいません")
 OAUTH_TOKEN_PREFIX = "sk-ant-oat01-"
 ANSI_RE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-Z\\-_]")
 
@@ -1661,7 +1705,8 @@ def cmd_setup(args):
 
     log("[2/6] 普段使う IAM ユーザー")
     user, profile = "pmva-operator", "pmva"
-    if not any("AdministratorAccess" in x or "ルートユーザー" in x for x in credential_findings(ident.get("Arn", ""))):
+    was_admin = any("AdministratorAccess" in x or "ルートユーザー" in x for x in credential_findings(ident.get("Arn", "")))
+    if not was_admin:
         log("ok 今の認証情報は管理者権限ではありません")
     elif C["AWS_PROFILE"] == profile:
         pending.append(f"プロファイル {profile} が管理者権限です。IAM コンソールで、そのユーザーに pmva-operator ポリシーだけを付けてください")
@@ -1757,6 +1802,8 @@ def cmd_setup(args):
 
     log("最後に mvm doctor で確かめます")
     rc = cmd_doctor(args)
+    if rc == 0:
+        setup_offer_delete_admin_key(args, ident.get("Arn", ""), was_admin, pending)
     if rc == 0 and not pending:
         log("準備ができました。mvm up <名前> で 1 台目を起動します (docs/quickstart.md の手順 6)")
     elif pending:

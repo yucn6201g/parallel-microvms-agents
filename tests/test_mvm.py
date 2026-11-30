@@ -3531,6 +3531,48 @@ class CliTest(unittest.TestCase):
         self.assertNotEqual(rc, 0)
         self.assertIn("aws configure sso --profile nope", err)
 
+    def test_setup_offers_to_delete_admin_key(self):
+        """setup が全部済んだら、使った管理者 IAM ユーザーの長期アクセスキーを消すか聞く (既定は消さない。削除は管理者のプロファイルで)。"""
+        t = Path(self.tmp.name)
+        (t / "creds").write_text("[admin]\naws_access_key_id = AKIAADMINKEY\naws_secret_access_key = x\n", encoding="utf-8")
+        user_arn = "arn:aws:iam::123456789012:user/admin-user"
+        delete = ("iam", "delete-access-key", "--user-name", "admin-user", "--access-key-id", "AKIAADMINKEY")
+
+        def run(answers, profile="admin", arn=user_arn, was_admin=True, pending=(), current="pmva", tty=True, fail=False):
+            calls = []
+
+            def fake_aws(*a, **kw):
+                calls.append((a, mvm.C["AWS_PROFILE"]))
+                return None if fail else ""
+            env = {"AWS_SHARED_CREDENTIALS_FILE": str(t / "creds"), "AWS_CONFIG_FILE": str(t / "awsconfig")}
+            with mock.patch.dict(os.environ, env), mock.patch.dict(mvm.C, {"AWS_PROFILE": current}), \
+                    mock.patch.object(mvm, "aws", side_effect=fake_aws), mock.patch.object(mvm, "last_aws_error", return_value="AccessDenied"), \
+                    mock.patch.object(mvm.sys, "stdin") as stdin, mock.patch("builtins.input", side_effect=answers) as inp, \
+                    mock.patch.object(mvm, "log") as log:
+                stdin.isatty.return_value = tty
+                mvm.setup_offer_delete_admin_key(mvm.argparse.Namespace(profile=profile), arn, was_admin, list(pending))
+                self.assertEqual(mvm.C["AWS_PROFILE"], current, "切り替えは一時的")
+            return calls, inp.call_count, "\n".join(str(c.args[0]) for c in log.call_args_list)
+
+        calls, asked, out = run(["y"])
+        self.assertEqual(([c[0][:6] for c in calls], [c[1] for c in calls], asked), ([delete], ["admin"], 1))
+        self.assertIn("AKIAADMINKEY", out)
+        self.assertIn("消してかまいません", out)
+        for answer in ("", "n"):
+            calls, asked, out = run([answer])
+            self.assertEqual((calls, asked), ([], 1), "既定 (Enter) は消さない")
+            self.assertIn("IAM コンソール", out)
+        calls, _, out = run(["y"], fail=True)
+        self.assertIn("aws iam delete-access-key --user-name admin-user", out, "失敗したら手で消すコマンドを出す")
+        skipped = [dict(profile=None), dict(arn="arn:aws:sts::123456789012:assumed-role/AWSReservedSSO_Admin_x/me"),
+                   dict(arn="arn:aws:iam::123456789012:root"), dict(was_admin=False), dict(pending=["image"]),
+                   dict(current="admin"), dict(tty=False), dict(profile="nokey")]
+        for kw in skipped:
+            calls, asked, _ = run(["y"], **kw)
+            self.assertEqual(calls, [], kw)
+            if "tty" not in kw:
+                self.assertEqual(asked, 0, kw)
+
     def test_setup_asks_auth_and_budget_only_on_a_terminal(self):
         """認証方式と予算は、端末で、かつ既定のままのときだけ聞いて config.env に書く。"""
         cfg = Path(self.tmp.name) / "inproc.env"

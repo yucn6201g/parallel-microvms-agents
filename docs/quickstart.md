@@ -105,7 +105,7 @@ aws sso login --profile admin      # 以降、期限が切れたらこれで入�
 
 1. ルートユーザーで IAM コンソールを開き、`AdministratorAccess` を付けた IAM ユーザーを作り、MFA を設定する
 2. そのユーザーのアクセスキー (用途は「コマンドライン インターフェイス」) を作り、`aws configure --profile admin` で入力する
-3. **手順 5 が終わったらこのキーは削除する**
+3. **手順 5 が終わったらこのキーは削除する** (`mvm setup` が最後に、消すか聞きます。Enter なら消さないので、断ったときは IAM コンソールから手で消します)
 
 どちらも、確かめるには `aws sts get-caller-identity --profile admin` を実行します。アカウント ID が返れば使えます。
 
@@ -135,7 +135,7 @@ mvm setup --profile admin
 - 最初に認証方式を番号で聞かれます (1 Pro/Max、2 Anthropic の API キー、3 Amazon Bedrock、4 Codex の ChatGPT)。選んだ結果は `config.env` の `DEFAULT_AGENT` / `DEFAULT_CLAUDE_AUTH` / `DEFAULT_CODEX_AUTH` に書かれ、その方式に要る認証情報を聞かれます ([auth.md](auth.md))。それ以外の方式 (Mantle、ゲートウェイなど) は、先に `config.env` を書き換えておくと聞かれません
 - IAM Identity Center (SSO) で管理者になっている場合、2 番目は聞かれません。[setup.md](setup.md#操作用の-iam-ユーザー) の手順で `pmva-operator` ポリシーだけを付けた権限セットを作り、そのプロファイルを `config.env` の `AWS_PROFILE` に書いてください
 - 管理者で `mvm infra deploy` をやり直すときは `mvm infra deploy --admin-profile admin` のように付けます。`config.env` の `AWS_PROFILE` は環境変数 `AWS_PROFILE` より優先されるので、`$env:AWS_PROFILE` を設定しても切り替わりません
-- 手順 4 で管理者のアクセスキーを作った場合は、ここで IAM コンソールから削除します (`mvm infra deploy` をやり直すときは、その都度作って使い終わったら削除します)
+- 手順 4-B で管理者のアクセスキーを作った場合、すべて済んだ最後に「このキーを今削除しますか? [y/N]」と聞かれます。`y` なら管理者のプロファイルで削除します (元に戻せません。消した後は、`~/.aws/credentials` の `[admin]` も消してかまいません)。Enter か `n` なら残るので、IAM コンソールから手で削除します。`mvm infra deploy` をやり直すときは、その都度キーを作って使い終わったら削除します
 
 1 つずつ自分で実行したいときは、上の表のかっこの中のコマンドを順に実行しても同じです ([setup.md](setup.md))。
 
