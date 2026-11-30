@@ -255,6 +255,8 @@ def aws(*args, check=True, output="json", retries=5):
         time.sleep(min(2 ** attempt, 16))
     _last_aws_error.text = p.stderr if p.returncode != 0 else ""
     if p.returncode != 0:
+        if aws_sso_relogin(p.stderr):
+            return aws(*args, check=check, output=output, retries=retries)
         if check:
             if "ServiceQuotaExceededException" in p.stderr:
                 die(f"AWS のクォータを超えました: {p.stderr.strip()}\n"
@@ -268,6 +270,44 @@ def aws(*args, check=True, output="json", retries=5):
     if output == "json":
         return json.loads(out) if out else {}
     return out
+
+
+_sso_asked = False   # SSO のログインを聞くのは 1 プロセス 1 回 (断られたら以後は聞かない)
+
+
+def aws_sso_profile():
+    """使っているプロファイルが SSO (~/.aws/config に sso_session か sso_start_url がある) ならその名前、でなければ None。"""
+    name = C.get("AWS_PROFILE") or os.environ.get("AWS_PROFILE")
+    cfg = aws_profile_files()[1]
+    if not name or not cfg.exists():
+        return None
+    head = re.compile(rf"^\s*\[\s*(profile\s+)?{re.escape(name)}\s*\]")
+    inside = False
+    for line in cfg.read_text(encoding="utf-8", errors="replace").splitlines():
+        if line.lstrip().startswith("["):
+            inside = bool(head.match(line))
+        elif inside and re.match(r"\s*(sso_session|sso_start_url)\s*=", line):
+            return name
+    return None
+
+
+def aws_sso_relogin(err):
+    """SSO の期限切れを端末でその場で聞き、はいなら aws sso login を実行する。ログインできたら True (呼び出し側が 1 回やり直す)。
+
+    端末でない・メインスレッドでない (mvm ui の裏のスレッド)・SSO でない・すでに聞いた、のときは何もしない。
+    """
+    global _sso_asked
+    if (_sso_asked or not any(m in err for m in AWS_AUTH_EXPIRED)
+            or threading.current_thread() is not threading.main_thread()
+            or not (sys.stdin.isatty() and sys.stderr.isatty())):
+        return False
+    profile = aws_sso_profile()
+    if not profile:
+        return False
+    _sso_asked = True
+    if not ask(f"AWS の SSO のログインが切れています。aws sso login --profile {profile} を実行しますか?"):
+        return False
+    return aws_interactive("sso", "login", "--profile", profile) == 0
 
 
 def aws_interactive(*args):
