@@ -365,6 +365,95 @@ class AwsProfileOverrideTest(unittest.TestCase):
             self.assertNotIn("--profile", mvm.aws_error_hint("Token has expired"))
 
 
+class AwsSsoAutoLoginTest(unittest.TestCase):
+    """SSO の期限切れを端末でその場で聞いて、ログインして 1 回だけやり直す。"""
+
+    EXPIRED = "Error loading SSO Token: Token has expired and refresh failed"
+
+    def setUp(self):
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        self.cfg = Path(d.name) / "awsconfig"
+        self.cfg.write_text("[profile sso-p]\nsso_session = s\n\n[profile key-p]\nregion = x\n", encoding="utf-8")
+        self.calls = []
+        self.logins = []
+        self.results = []   # aws の呼び出しごとの (returncode, stdout, stderr)
+        self.answers = []
+        self.login_rc = 0
+        for patcher in (
+            mock.patch.dict(os.environ, {"AWS_CONFIG_FILE": str(self.cfg)}),
+            mock.patch.dict(mvm.C, {"AWS_PROFILE": "sso-p", "AWS_REGION": "ap-northeast-1"}),
+            mock.patch.object(mvm, "_sso_asked", False),
+            mock.patch.object(mvm, "aws_bin", return_value="aws"),
+            mock.patch.object(mvm.subprocess, "run", side_effect=self.fake_run),
+            mock.patch.object(mvm, "aws_interactive", side_effect=self.fake_login),
+            mock.patch.object(mvm.sys.stdin, "isatty", return_value=True, create=True),
+            mock.patch.object(mvm.sys.stderr, "isatty", return_value=True, create=True),
+            mock.patch("builtins.input", side_effect=lambda prompt="": self.answers.pop(0)),
+        ):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def fake_run(self, cmd, **kw):
+        self.calls.append(cmd)
+        rc, out, err = self.results.pop(0)
+        return subprocess.CompletedProcess(cmd, rc, out, err)
+
+    def fake_login(self, *args):
+        self.logins.append(args)
+        return self.login_rc
+
+    def test_login_and_retry(self):
+        self.results = [(255, "", self.EXPIRED), (0, '{"ok": 1}', "")]
+        self.answers = [""]
+        self.assertEqual(mvm.aws("sts", "get-caller-identity"), {"ok": 1})
+        self.assertEqual(self.logins, [("sso", "login", "--profile", "sso-p")])
+        self.assertEqual(len(self.calls), 2)
+
+    def test_not_a_terminal_keeps_old_behavior(self):
+        self.results = [(255, "", self.EXPIRED)]
+        with mock.patch.object(mvm.sys.stdin, "isatty", return_value=False):
+            self.assertIsNone(mvm.aws("sts", "get-caller-identity", check=False))
+        self.assertEqual(self.logins, [])
+
+    def test_non_sso_profile_does_not_ask(self):
+        self.results = [(255, "", self.EXPIRED)]
+        with mock.patch.dict(mvm.C, {"AWS_PROFILE": "key-p"}):
+            self.assertIsNone(mvm.aws("sts", "get-caller-identity", check=False))
+        self.assertEqual(self.logins, [])
+
+    def test_other_thread_does_not_ask(self):
+        self.results = [(255, "", self.EXPIRED)]
+        out = []
+        t = threading.Thread(target=lambda: out.append(mvm.aws("sts", "get-caller-identity", check=False)))
+        t.start()
+        t.join()
+        self.assertEqual(out, [None])
+        self.assertEqual(self.logins, [])
+
+    def test_decline_then_never_ask_again(self):
+        self.results = [(255, "", self.EXPIRED), (255, "", self.EXPIRED)]
+        self.answers = ["n"]
+        self.assertIsNone(mvm.aws("sts", "get-caller-identity", check=False))
+        self.assertIsNone(mvm.aws("sts", "get-caller-identity", check=False))
+        self.assertEqual(self.logins, [])
+        self.assertEqual(self.answers, [])
+
+    def test_login_failure_dies_when_checked(self):
+        self.results = [(255, "", self.EXPIRED)]
+        self.answers = ["y"]
+        self.login_rc = 1
+        with self.assertRaises(SystemExit):
+            mvm.aws("sts", "get-caller-identity")
+        self.assertEqual(len(self.calls), 1)
+
+    def test_retry_failing_again_does_not_loop(self):
+        self.results = [(255, "", self.EXPIRED), (255, "", self.EXPIRED)]
+        self.answers = ["y"]
+        self.assertIsNone(mvm.aws("sts", "get-caller-identity", check=False))
+        self.assertEqual(len(self.logins), 1)
+
+
 class WsTargetTest(unittest.TestCase):
     def test_default_and_override(self):
         self.assertEqual(mvm.ws_target("x.on.aws"), ("x.on.aws", 443, True))
