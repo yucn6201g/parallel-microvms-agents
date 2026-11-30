@@ -4,6 +4,10 @@
 
 ## 未リリース
 
+### 追加
+
+- `mvm update [--check]`: git clone した mvm のフォルダを `git pull --ff-only` で最新にし、更新後のコードで `mvm doctor` を実行する。`infra deploy` や `image build` のやり直しは doctor の `!!` が知らせる (自動では実行しない)。`skills/` が変わり、手元に司令塔の skill が入っていれば `mvm orchestrator install` を実行するか聞く。未コミットの変更や上流が無いときは止まり、`--check` は新しいコミットの一覧だけ出す。実機の AWS では未確認
+
 ## [0.2.0] - 2026-11-30
 
 ### 追加

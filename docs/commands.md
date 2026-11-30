@@ -8,7 +8,7 @@
 
 | 分類 | コマンド |
 |---|---|
-| 準備 | [`setup`](#setup) / [`doctor`](#doctor) / [`infra`](#infra) / [`secret`](#secret) / [`image`](#image) / [`profile`](#profile) / [`memory`](#memory) |
+| 準備 | [`setup`](#setup) / [`doctor`](#doctor) / [`update`](#update) / [`infra`](#infra) / [`secret`](#secret) / [`image`](#image) / [`profile`](#profile) / [`memory`](#memory) |
 | 起動 | [`up`](#up) / [`fleet`](#fleet) |
 | 確認・指示 | [`ls`](#ls) / [`peek`](#peek) / [`diff`](#diff) / [`follow`](#follow) / [`view`](#view) / [`top`](#top) / [`send`](#send) / [`wait`](#wait) / [`result`](#result) / [`watch`](#watch) / [`ui`](#ui) / [`logs`](#logs) |
 | 接続 | [`ssh`](#ssh) / [`forward`](#forward) / [`ssh-config`](#ssh-config) / [`shell`](#shell) / [`token`](#token) |
@@ -70,6 +70,23 @@ AWS の認証を確かめられないときは、SSO の期限切れ・プロフ
 
 - テンプレートとの比較には、操作用ポリシーの `cloudformation:GetTemplate` が要ります。古い構成では `--` (比べられない) と出るので、一度 `mvm infra deploy` をやり直してください
 - イメージの比較は、この PC でビルドしたときの記録 (`.state/image-build.json`) と比べます。別の PC でビルドした場合は `--` と出ます
+
+### update
+
+```bash
+mvm update [--check]
+```
+
+mvm 自身 (git clone したフォルダ) を上流の最新にして、更新後のコードで `mvm doctor` を実行します。新しい版でやり直す手順 (`mvm infra deploy`、`mvm image build`) は doctor の `!!` / `NG` が知らせます。
+
+1. mvm のフォルダが git の作業ツリーでなければ、git clone し直して `config.env` と `.state/` を移す案内を出して止まります
+2. 追跡中のファイルに未コミットの変更があるとき、今のブランチに上流が無いときも止まります (`config.env` と `.state/` は git の管理外なので関係ありません)
+3. `git fetch` して、新しいコミットが無ければ「最新です」と出します。あれば件数と一覧 (多いときは先頭 10 件) を出し、`--check` ならここで終わります。そうでなければ `git pull --ff-only` で進めます。fast-forward できないとき (手元に独自のコミットがあるとき) は理由と直し方を出して止まります
+4. 最新だったときも、pull したときも、`mvm doctor` を実行して結果をそのまま表示します。終了コードは doctor のものです
+5. pull で `skills/` が変わり、手元に司令塔の skill が入っているときは、`mvm orchestrator install <claude|codex>` を実行するか `[Y/n]` で聞きます
+6. 更新したときは、`CHANGELOG.md` を見るよう案内します
+
+`mvm image build` と `mvm infra deploy` は自動では実行しません (費用と管理者の権限が絡むため)。`config.env` が無くても実行できます。
 
 ### infra
 
