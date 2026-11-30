@@ -3394,10 +3394,111 @@ class CliTest(unittest.TestCase):
         self.remove_secrets()   # setUp が登録したシークレットを消し、setup が登録を聞くところから始める
         for kind in ("claude-oauth-token", "github-token"):
             (self.stub_dir / f"secret-pmva_{kind}").write_text("x", encoding="utf-8")
-        _, _, err = self.mvm("setup", input=b"", env=env)   # 質問が出れば、答えを読めずに止まる
+        _, _, err = self.mvm("setup", input=b"n\n", env=env)   # 断れば、今までの案内のまま
         self.assertNotIn(["iam", "create-access-key"], [c[:2] for c in self.calls()])
+        self.assertFalse([c for c in self.calls() if c[0] in ("sso-admin", "identitystore")])
         self.assertIn("権限セット", err.split("残っている")[-1])
+        self.assertIn("mvm infra operator --sso", err.split("残っている")[-1])
         self.assertNotIn("準備ができました", err)
+
+    def sso_env(self, profile_lines="sso_session = corp\n", **extra):
+        """SSO の管理者 admin (sso_region は AWS_REGION とは別の us-east-1) で mvm を動かす環境。"""
+        env = self.setup_env(PMVA_STUB_IAM="admin", PMVA_STUB_ARN=self.SSO_ARN, **extra)
+        Path(env["AWS_CONFIG_FILE"]).write_text(
+            "[profile admin]\nregion = ap-northeast-1\n" + profile_lines +
+            "sso_account_id = 123456789012\nsso_role_name = Admin\n"
+            "[sso-session corp]\nsso_start_url = https://corp.awsapps.com/start\nsso_region = us-east-1\n"
+            "sso_registration_scopes = sso:account:access\n", encoding="utf-8")
+        return env
+
+    def test_infra_operator_sso_creates_everything(self):
+        """mvm infra operator --sso: 権限セット・ポリシー・割り当て・プロファイルを作り、config.env を切り替える。"""
+        env = self.sso_env()
+        cfg = Path(self.env["PMVA_CONFIG"])
+        _, _, err = self.mvm("infra", "operator", "--sso", "--admin-profile", "admin", env=env)
+        calls = [c for c in self.calls() if c[0] in ("sso-admin", "identitystore")]
+        self.assertEqual([c[1] for c in calls], [
+            "list-instances", "list-users", "list-permission-sets", "describe-permission-set",
+            "create-permission-set", "attach-customer-managed-policy-reference-to-permission-set",
+            "list-account-assignments", "create-account-assignment", "describe-account-assignment-creation-status",
+            "provision-permission-set", "describe-permission-set-provisioning-status"])
+        for c in calls:   # sso-admin / identitystore は sso_region で呼ぶ
+            self.assertEqual(c[c.index("--region") + 1], "us-east-1", c)
+        by = {c[1]: c for c in calls}
+        self.assertIn("AttributePath=UserName,AttributeValue=me@example.com", by["list-users"])
+        self.assertEqual(by["list-users"][by["list-users"].index("--identity-store-id") + 1], "d-3333")
+        create = by["create-permission-set"]
+        self.assertEqual(create[create.index("--name") + 1], "pmva-operator")
+        self.assertEqual(create[create.index("--session-duration") + 1], "PT8H")
+        self.assertIn("Name=pmva-operator,Path=/", by["attach-customer-managed-policy-reference-to-permission-set"])
+        assign = by["create-account-assignment"]
+        for k, v in (("--target-id", "123456789012"), ("--target-type", "AWS_ACCOUNT"), ("--principal-type", "USER"),
+                     ("--principal-id", "uid-4444"), ("--instance-arn", "arn:aws:sso:::instance/ssoins-1111")):
+            self.assertEqual(assign[assign.index(k) + 1], v)
+        self.assertEqual(by["provision-permission-set"][by["provision-permission-set"].index("--target-type") + 1],
+                         "ALL_PROVISIONED_ACCOUNTS")
+        conf = Path(env["AWS_CONFIG_FILE"]).read_text(encoding="utf-8")
+        self.assertIn("[profile pmva]\nsso_session = corp\nsso_account_id = 123456789012\n"
+                      "sso_role_name = pmva-operator\nregion = ap-northeast-1\n", conf)
+        self.assertIn("[profile admin]", conf)
+        self.assertIn("AWS_PROFILE=pmva", cfg.read_text(encoding="utf-8"))
+        self.assertIn("aws sso login --profile pmva", err)
+        # もう一度実行しても、既にあるプロファイルを上書きしない
+        n = len(self.calls())
+        rc, _, err = self.mvm("infra", "operator", "--sso", "--admin-profile", "admin", env=env, check=False)
+        self.assertNotEqual(rc, 0)
+        self.assertIn("pmva", err)
+        self.assertEqual(conf, Path(env["AWS_CONFIG_FILE"]).read_text(encoding="utf-8"))
+        self.assertFalse([c for c in self.calls()[n:] if c[:1] == ["sso-admin"] and c[1].startswith(("create", "attach", "provision"))])
+
+    def test_infra_operator_sso_reuses_existing_and_legacy_profile(self):
+        """権限セット・ポリシー・割り当てが既にあれば作らず、プロファイルだけ足す (sso_session を使わない書き方も読める)。"""
+        env = self.sso_env("sso_start_url = https://corp.awsapps.com/start\nsso_region = us-east-1\n")
+        for mark in ("sso-permset", "sso-policy", "sso-assigned"):
+            (self.stub_dir / mark).write_text("", encoding="utf-8")
+        self.mvm("infra", "operator", "--sso", "--admin-profile", "admin", "--profile", "ops", env=env)
+        verbs = [c[1] for c in self.calls() if c[0] == "sso-admin"]
+        self.assertFalse([v for v in verbs if v.startswith(("create", "provision"))], verbs)
+        conf = Path(env["AWS_CONFIG_FILE"]).read_text(encoding="utf-8")
+        self.assertIn("[profile ops]\nsso_start_url = https://corp.awsapps.com/start\nsso_region = us-east-1\n"
+                      "sso_account_id = 123456789012\nsso_role_name = pmva-operator\nregion = ap-northeast-1\n", conf)
+        self.assertIn("AWS_PROFILE=ops", Path(self.env["PMVA_CONFIG"]).read_text(encoding="utf-8"))
+
+    def test_infra_operator_sso_stops_without_creating(self):
+        cfg = Path(self.env["PMVA_CONFIG"])
+        before = cfg.read_text(encoding="utf-8")
+        for mode, word in (("none", "Identity Center"), ("multi", "複数"), ("no-user", "me@example.com")):
+            env = self.sso_env(PMVA_STUB_SSO=mode)
+            rc, _, err = self.mvm("infra", "operator", "--sso", "--admin-profile", "admin", env=env, check=False)
+            self.assertNotEqual(rc, 0, mode)
+            self.assertIn(word, err)
+            self.assertIn("docs/setup.md", err)
+            self.assertNotIn("[profile pmva]", Path(env["AWS_CONFIG_FILE"]).read_text(encoding="utf-8"))
+            self.assertEqual(cfg.read_text(encoding="utf-8"), before)
+        self.assertFalse([c for c in self.calls() if c[:1] == ["sso-admin"] and c[1].startswith(("create", "attach"))])
+        # SSO のロールでなければ、ユーザーを特定できないので止まる
+        rc, _, err = self.mvm("infra", "operator", "--sso", "--admin-profile", "admin",
+                              env=dict(self.sso_env(), PMVA_STUB_ARN="arn:aws:iam::123456789012:user/test"), check=False)
+        self.assertNotEqual(rc, 0)
+        self.assertIn("SSO", err)
+        # SSO の設定が無いプロファイルでは、sso_region が分からないので止まる
+        rc, _, err = self.mvm("infra", "operator", "--sso", "--admin-profile", "admin", env=self.setup_env(), check=False)
+        self.assertNotEqual(rc, 0)
+        self.assertIn("sso_region", err)
+
+    def test_setup_sso_admin_creates_operator_profile(self):
+        """mvm setup: SSO の管理者に聞いて、はいなら権限セットを作ってプロファイル pmva に切り替える。"""
+        env = self.sso_env()
+        self.remove_secrets()
+        for kind in ("claude-oauth-token", "github-token"):
+            (self.stub_dir / f"secret-pmva_{kind}").write_text("x", encoding="utf-8")
+        _, _, err = self.mvm("setup", "--profile", "admin", input=b"y\n", env=env)
+        cmds = [c[:2] for c in self.calls()]
+        self.assertIn(["sso-admin", "create-account-assignment"], cmds)
+        self.assertNotIn(["iam", "create-access-key"], cmds)
+        self.assertIn("[profile pmva]", Path(env["AWS_CONFIG_FILE"]).read_text(encoding="utf-8"))
+        self.assertIn("AWS_PROFILE=pmva", Path(self.env["PMVA_CONFIG"]).read_text(encoding="utf-8"))
+        self.assertIn("準備ができました", err)
 
     def test_setup_stops_when_lambda_microvms_is_unavailable(self):
         env = self.setup_env(PMVA_STUB_ERROR="aws: error: argument operation: Invalid choice, valid choices are:",

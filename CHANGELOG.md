@@ -4,6 +4,10 @@
 
 ## 未リリース
 
+### 追加
+
+- `mvm infra operator --sso` と、SSO の管理者で実行した `mvm setup` の手順 2: `pmva-operator` ポリシーだけを付けた IAM Identity Center の権限セットを作り、今の SSO ユーザーに割り当て、プロファイル `pmva` に切り替える。今まではコンソールでの手作業の案内だけだった。AWS CLI の引数は `aws ... help` で確かめ、テストはスタブで通しているが、実機の IAM Identity Center では未確認
+
 ## [0.2.0] - 2026-11-30
 
 ### 追加

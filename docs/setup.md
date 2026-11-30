@@ -111,7 +111,9 @@ mvm infra deploy
 
 普段の操作 (起動・接続・停止・イメージのビルド) は、**`pmva-operator` ポリシーだけを付けた専用の IAM ユーザー**で行います。`mvm setup` が作るか ([quickstart.md の手順 5](quickstart.md#5-mvm-setup-で残りの準備をする))、`mvm infra operator` で作れます。
 
-IAM Identity Center (SSO) を使っている場合は、アクセスキーを作らずに済む権限セットがおすすめです。権限セットを作るときにカスタマーマネージドポリシーとして `pmva-operator` (パスは `/`) だけを付け、自分のユーザーにこのアカウントで割り当てます。続けて `aws configure sso` (既存の SSO セッションがあれば `~/.aws/config` に `sso_role_name = <権限セットの名前>` のプロファイルを足すだけ) でプロファイルを作り、`config.env` の `AWS_PROFILE` に設定します。`mvm doctor` で「権限の確認は省略しました」(`pmva-operator` だけでは IAM の情報を読めないため) と出て、ほかの項目が OK なら準備完了です。
+IAM Identity Center (SSO) を使っている場合は、アクセスキーを作らずに済む権限セットがおすすめです。SSO の管理者のプロファイルで `mvm setup` を実行すると聞かれ、`mvm infra operator --sso` でも実行できます。mvm は、`pmva-operator` ポリシーだけを付けた権限セット `pmva-operator` (セッション 8 時間) を作り (既にあれば使い回します)、今の SSO ユーザーにこのアカウントで割り当て、プロファイル `pmva` を `~/.aws/config` に足して `config.env` の `AWS_PROFILE` を切り替えます。管理者の SSO のプロファイルに `sso_region` が要ります (IAM Identity Center の AWS API はこのリージョンで呼びます)。途中で失敗したら、済んだことと、残りをコンソールで行う手順を出して止まります。ログインが要るときは `aws sso login --profile pmva` を実行します。
+
+自分でやる場合は、権限セットを作るときにカスタマーマネージドポリシーとして `pmva-operator` (パスは `/`) だけを付け、自分のユーザーにこのアカウントで割り当てます。続けて `aws configure sso` (既存の SSO セッションがあれば `~/.aws/config` に `sso_role_name = <権限セットの名前>` のプロファイルを足すだけ) でプロファイルを作り、`config.env` の `AWS_PROFILE` に設定します。`mvm doctor` で「権限の確認は省略しました」(`pmva-operator` だけでは IAM の情報を読めないため) と出て、ほかの項目が OK なら準備完了です。
 
 守ること:
 

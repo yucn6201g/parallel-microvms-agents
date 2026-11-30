@@ -81,6 +81,41 @@ if a[:1] == ["iam"]:  # PMVA_STUB_IAM=admin で管理者、denied で権限な�
                  "Cannot exceed quota for AccessKeysPerUser: 2")
         out({"AccessKey": {"UserName": opt("--user-name"), "AccessKeyId": "AKIASTUBNEWKEY",
                            "SecretAccessKey": "stub/secret+KEY", "Status": "Active"}})
+# mvm infra operator --sso。権限セット・ポリシー・割り当ては sso-permset / sso-policy / sso-assigned の印で覚える。
+# PMVA_STUB_SSO=none でインスタンス無し、multi で 2 つ、no-user でユーザーが見つからない
+if a[:1] in (["sso-admin"], ["identitystore"]):
+    inst, ps = "arn:aws:sso:::instance/ssoins-1111", "arn:aws:sso:::permissionSet/ssoins-1111/ps-2222"
+    mode = os.environ.get("PMVA_STUB_SSO", "")
+    if cmd == "sso-admin list-instances":
+        one = {"InstanceArn": inst, "IdentityStoreId": "d-3333"}
+        out({"Instances": [] if mode == "none" else [one, one] if mode == "multi" else [one]})
+    if cmd == "identitystore list-users":
+        out({"Users": [] if mode == "no-user" else [{"UserId": "uid-4444", "UserName": "me@example.com"}]})
+    if cmd == "sso-admin list-permission-sets":
+        out({"PermissionSets": ["arn:aws:sso:::permissionSet/ssoins-1111/ps-other"] + ([ps] if (D / "sso-permset").exists() else [])})
+    if cmd == "sso-admin describe-permission-set":
+        name = "pmva-operator" if opt("--permission-set-arn") == ps else "Other"
+        out({"PermissionSet": {"Name": name, "PermissionSetArn": opt("--permission-set-arn")}})
+    if cmd == "sso-admin create-permission-set":
+        (D / "sso-permset").write_text("", encoding="utf-8")
+        out({"PermissionSet": {"Name": opt("--name"), "PermissionSetArn": ps}})
+    if cmd == "sso-admin attach-customer-managed-policy-reference-to-permission-set":
+        if (D / "sso-policy").exists():
+            fail("An error occurred (ConflictException) when calling the AttachCustomerManagedPolicyReferenceToPermissionSet operation")
+        (D / "sso-policy").write_text("", encoding="utf-8")
+        out({})
+    if cmd == "sso-admin list-account-assignments":
+        out({"AccountAssignments": [{"AccountId": opt("--account-id"), "PermissionSetArn": ps, "PrincipalType": "USER",
+                                     "PrincipalId": "uid-4444"}] if (D / "sso-assigned").exists() else []})
+    if cmd == "sso-admin create-account-assignment":
+        (D / "sso-assigned").write_text("", encoding="utf-8")
+        out({"AccountAssignmentCreationStatus": {"Status": "IN_PROGRESS", "RequestId": "req-5555"}})
+    if cmd == "sso-admin describe-account-assignment-creation-status":
+        out({"AccountAssignmentCreationStatus": {"Status": "SUCCEEDED", "RequestId": opt("--account-assignment-creation-request-id")}})
+    if cmd == "sso-admin provision-permission-set":
+        out({"PermissionSetProvisioningStatus": {"Status": "IN_PROGRESS", "RequestId": "req-6666"}})
+    if cmd == "sso-admin describe-permission-set-provisioning-status":
+        out({"PermissionSetProvisioningStatus": {"Status": "SUCCEEDED", "RequestId": opt("--provision-permission-set-request-id")}})
 if cmd == "lambda get-function":  # PMVA_STUB_LAMBDA=exists / denied
     mode = os.environ.get("PMVA_STUB_LAMBDA", "")
     if mode == "exists":
