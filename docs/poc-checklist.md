@@ -339,6 +339,25 @@ Windows と macOS の両方で使う場合は、それぞれで確認します�
 - 気づいたこと (不具合ではない): 開いたままの詳細 (画面の末尾・最後の応答) は自動では更新されず、読み込みのボタンを押すと更新される (問い合わせた VM が自動でサスペンドされなくなるのを避けるため)。Claude アプリの組み込みブラウザは `confirm()` を自動で「いいえ」にするので、停止・renew のボタンを押しても何も起きない。普通のブラウザで開く
 - [x] `mvm ui` の「新しく起動」から本物の VM を起動できること (#85、2026-11-28): リポジトリ URL を空欄、名前 `v85`、最初の指示「README.md の 1 行目だけを答えて」で起動すると、`mvm ui` を起動したフォルダの `origin` を使って起動し (イメージ 13.0、2048MiB)、「裏で進めている操作」に「起動が終わりました」、一覧に v85 が出た。応答は約 1 分で終わり、行を開くと最後の応答に README の 1 行目が出た。後片付けは `mvm stop v85 --no-save` (S3 に保存を残さない)
 
+## M. 2026-11 下旬に足した機能
+
+`PMVA_AWS_PROFILE` (#99)、`mvm diff` (#100)、「費用(上限)」の列 (#101)、`mvm forget` (#102) の実機の確認。Windows 11、aws-cli 2.37.9、main の 945e2d8、イメージ 15.0 (2048MiB) で確認した。2026-11-30 に管理者のプロファイルで `mvm infra deploy` を実行して OperatorPolicy に `s3:DeleteObject` を反映し、`mvm doctor` で「AWS の構成 (スタック pmva) は手元のテンプレートと設定のとおりです」を確かめてから試した。
+
+- [x] `PMVA_AWS_PROFILE` で、config.env を書き換えずにその場だけプロファイルを切り替えられること: 2026-11-30 に確認。config.env の `AWS_PROFILE=pmva-op` (SSO、期限切れ) のまま `PMVA_AWS_PROFILE=pmva` を付けると、`mvm doctor` と引数なしの `mvm` の先頭に「PMVA_AWS_PROFILE=pmva で config.env の AWS_PROFILE=pmva-op を上書きしています」と出て、AWS 認証は `pmva-operator` で通った
+- [x] `mvm diff` が、VM の未コミット・未 push の変更を SSH なしで表示すること: 2026-11-29 にイメージ 15.0 で確認 (#100 の確認)
+- [x] `mvm forget` が動いているセッションを消さないこと: 2026-11-30 に確認。試験用の `fg-test` (`--agent none --no-github --no-repo`) が動いている間に `mvm forget fg-test --yes` を打つと、「セッション fg-test は終了していません。先に mvm stop fg-test を実行してください」と終了コード 1 で止まった
+- [x] `--yes` が無いと確認を求め、削除の一覧が名前の prefix (末尾は `/`) だけであること: 目印のファイルを置いて `mvm save` → `mvm stop` した `fg-test` と、名前の頭が同じ `fg-test2` を用意した。`mvm forget fg-test` は `workspaces/fg-test/`、`workspace-history/fg-test/`、`.state/sessions/fg-test.json` の 3 つを一覧して `[y/N]` を聞き、`n` で「中止しました」と終わった
+- [x] `--yes` で S3 と手元の記録が消え、ほかのセッションの保存は残ること: `mvm forget fg-test --yes` の後、S3 の `workspaces/fg-test/` と `workspace-history/fg-test/`、`.state/sessions/fg-test.json` が無くなり、`mvm ls --all` からも消えた。`fg-test2` の保存 (`latest.tar.gz` と履歴 2 件) と記録は残った。権限の拒否は出なかった (`s3:DeleteObject` の反映を確認)
+- [x] 引数なしの `mvm forget` が終了済みのセッションを一覧すること: `fg-test`、`fg-test2` を含む手元の終了済みのセッションが出て、「消すには mvm forget <名前>...」と案内した
+- 確認中に見つけた不具合: 実行中かどうかを手元の記録だけで判断していたため、手元に記録の無いセッション (別の PC で起動したなど) は、AWS で動いていても S3 の保存を消せてしまっていた (コードで確認。実機では試していない)。VM が S3 に書く `status/<名前>.json` の microvmId で AWS の状態を確かめるよう直した (自動テスト、別の PR)
+- [x] 「費用(上限)」の列が、経過時間 × 単価 ([cost.md](cost.md)) と合うこと: 2026-11-30 に確認。2GB の VM の単価は vCPU 1 × $0.1161/時 + 2GB × $0.0154/時 = $0.1469/時。`fg-test` (AWS の起動時刻 11:20:20 JST) を `mvm watch --once` で見ると、11:23:55 (経過 214 秒、計算上 $0.0087) と 11:24:20 (239 秒、$0.0098) のどちらも `$0.01`、`fg-test2` も `$0.01`、合計 `$0.02` と出た
+- [ ] 「費用(上限)」と Cost Explorer の実費の比較: 後日 (反映に約 1 日かかる)。2026-11-30 に動かした VM は次の 2 台だけ。`mvm cost --actual --days 3 --daily` で 2026-11-30 (UTC では 11-30 02:20〜02:25) の Lambda の行が、2 台分の上限 (約 $0.02) 以下になるかを見る
+
+| 名前 | 起動 (JST) | 終了 (JST) | メモリ | 表示の費用(上限) |
+|---|---|---|---|---|
+| fg-test | 2026-11-30 11:20:20 | 11:24:26 (`mvm stop`) | 2048MiB | $0.01 (11:24:20) |
+| fg-test2 | 2026-11-30 11:20:26 | 11:24:30 (`mvm stop`) | 2048MiB | $0.01 (11:24:20) |
+
 ## 結果
 
 | 項目 | 結果 / メモ |

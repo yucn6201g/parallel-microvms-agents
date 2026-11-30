@@ -4,6 +4,8 @@
 
 ## 未リリース
 
+## [0.2.0] - 2026-11-30
+
 ### 追加
 
 - `mvm forget <名前>...`: 終了したセッションの S3 の保存 (`workspaces/<名前>/`、`workspace-history/<名前>/`) と手元の記録 (`.state/sessions`、`.state/tokens`) を消す。`workspaces/` には期限切れのルールが無く、試しに作ったセッションの保存が残り続けていた。動いているセッションは消さない。操作用ポリシーに `s3:DeleteObject` を足したので、管理者のプロファイルで `mvm infra deploy` を実行するまでは権限の拒否になる
@@ -128,4 +130,5 @@
 - **ドキュメント**: 最短手順、使い方ガイド、コマンド・設定リファレンス、認証、構築と運用、FAQ、費用、設計、検証結果、開発者向けガイド
 - **CI**: Windows / macOS (Python 3.9・3.13)、Linux (3.13) のテストと lint。Claude Code / Codex の新しい版を毎週確認して Issue で知らせるワークフロー
 
+[0.2.0]: https://github.com/yucn6201g/parallel-microvms-agents/releases/tag/v0.2.0
 [0.1.0]: https://github.com/yucn6201g/parallel-microvms-agents/releases/tag/v0.1.0
