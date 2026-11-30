@@ -3158,6 +3158,27 @@ class CliTest(unittest.TestCase):
         self.assertNotEqual(self.forget_paths("old1"), [])
         self.assertTrue((Path(self.env["PMVA_STATE_DIR"]) / "sessions" / "a1.json").exists())
 
+    def test_forget_refuses_running_session_without_local_record(self):
+        """別の PC で起動した (手元に記録の無い) VM も、S3 の status/<名前>.json の microvmId で動いているか確かめる。"""
+        self.mvm("up", "a1", "--repo", "https://github.com/o/r.git")
+        state = Path(self.env["PMVA_STATE_DIR"]) / "sessions" / "a1.json"
+        vid = json.loads(state.read_text(encoding="utf-8"))["microvmId"]
+        state.unlink()
+        self.forget_fixture("a1", local=False)
+        status = self.stub_dir / "s3" / "pmva-bucket" / "status"
+        status.mkdir(parents=True)
+        (status / "a1.json").write_text(json.dumps({"name": "a1", "microvmId": vid}), encoding="utf-8")
+        rc, _, err = self.mvm("forget", "a1", "--yes", check=False)
+        self.assertNotEqual(rc, 0)
+        self.assertIn("終了していません", err)
+        rc, _, err = self.mvm("forget", "a1", "--yes", env=dict(self.env, PMVA_STUB_GET_DENIED="1"), check=False)
+        self.assertNotEqual(rc, 0, "状態を取れないときも消さない")
+        self.assertIn("状態を AWS から取得できません", err)
+        self.assertEqual([c for c in self.calls() if c[:2] == ["s3", "rm"]], [])
+        (self.stub_dir / f"{vid}.term").touch()   # 終了すれば消せる
+        self.mvm("forget", "a1", "--yes")
+        self.assertEqual(self.forget_paths("a1"), [])
+
     def test_forget_keeps_local_records_when_s3_delete_fails(self):
         self.forget_fixture("old1")
         env = dict(self.env, PMVA_STUB_ERROR="An error occurred (AccessDenied) when calling the DeleteObject operation",
