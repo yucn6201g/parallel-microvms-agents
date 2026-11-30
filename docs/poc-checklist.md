@@ -349,7 +349,7 @@ Windows と macOS の両方で使う場合は、それぞれで確認します�
 - [x] `--yes` が無いと確認を求め、削除の一覧が名前の prefix (末尾は `/`) だけであること: 目印のファイルを置いて `mvm save` → `mvm stop` した `fg-test` と、名前の頭が同じ `fg-test2` を用意した。`mvm forget fg-test` は `workspaces/fg-test/`、`workspace-history/fg-test/`、`.state/sessions/fg-test.json` の 3 つを一覧して `[y/N]` を聞き、`n` で「中止しました」と終わった
 - [x] `--yes` で S3 と手元の記録が消え、ほかのセッションの保存は残ること: `mvm forget fg-test --yes` の後、S3 の `workspaces/fg-test/` と `workspace-history/fg-test/`、`.state/sessions/fg-test.json` が無くなり、`mvm ls --all` からも消えた。`fg-test2` の保存 (`latest.tar.gz` と履歴 2 件) と記録は残った。権限の拒否は出なかった (`s3:DeleteObject` の反映を確認)
 - [x] 引数なしの `mvm forget` が終了済みのセッションを一覧すること: `fg-test`、`fg-test2` を含む手元の終了済みのセッションが出て、「消すには mvm forget <名前>...」と案内した
-- 確認中に見つけた不具合: 実行中かどうかを手元の記録だけで判断していたため、手元に記録の無いセッション (別の PC で起動したなど) は、AWS で動いていても S3 の保存を消せてしまっていた (コードで確認。実機では試していない)。VM が S3 に書く `status/<名前>.json` の microvmId で AWS の状態を確かめるよう直した (自動テスト、別の PR)
+- 確認中に見つけた不具合: 実行中かどうかを手元の記録だけで判断していたため、手元に記録の無いセッション (別の PC で起動したなど) は、AWS で動いていても S3 の保存を消せてしまっていた (コードで確認。実機では試していない)。VM が S3 に書く `status/<名前>.json` の microvmId で AWS の状態を確かめるよう直した (#104、自動テスト)
 - [x] 「費用(上限)」の列が、経過時間 × 単価 ([cost.md](cost.md)) と合うこと: 2026-11-30 に確認。2GB の VM の単価は vCPU 1 × $0.1161/時 + 2GB × $0.0154/時 = $0.1469/時。`fg-test` (AWS の起動時刻 11:20:20 JST) を `mvm watch --once` で見ると、11:23:55 (経過 214 秒、計算上 $0.0087) と 11:24:20 (239 秒、$0.0098) のどちらも `$0.01`、`fg-test2` も `$0.01`、合計 `$0.02` と出た
 - [ ] 「費用(上限)」と Cost Explorer の実費の比較: 後日 (反映に約 1 日かかる)。2026-11-30 に動かした VM は次の 2 台だけ。`mvm cost --actual --days 3 --daily` で 2026-11-30 (UTC では 11-30 02:20〜02:25) の Lambda の行が、2 台分の上限 (約 $0.02) 以下になるかを見る
 
