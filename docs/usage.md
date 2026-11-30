@@ -84,7 +84,7 @@ mvm fleet 3 --prefix task --repo https://github.com/<owner>/<repo>.git --prompts
 
 - `task-01` 〜 `task-03` が起動し、それぞれ `pmva/task-01` 〜 `pmva/task-03` のブランチで作業します。ブランチが分かれているので、お互いの変更はぶつかりません
 - 台数は `mvm doctor` の「同時に何台まで」以内にします。収まらなければ 1 台も起動せずに止まります
-- エージェントに PR を作らせるなら、GitHub トークンは Contents と Pull requests を Read and write にしておきます ([auth.md](auth.md#github))
+- エージェントに PR を作らせるなら、GitHub トークンに PR を作れる権限が要ります ([auth.md](auth.md#github))
 
 指示のコツ:
 
@@ -288,14 +288,7 @@ mvm profile push            # S3 に送る
 
 ## 複数の認証情報を使い分ける
 
-個人用とチーム用など、別の認証情報を別名で登録して、セッションごとに選べます。
-
-```bash
-mvm secret set claude-oauth-token --name pmva/claude-oauth-token-team
-mvm up t1 --claude-secret pmva/claude-oauth-token-team
-```
-
-名前は決まった接頭辞で始める必要があります ([auth.md](auth.md#複数アカウントの使い分け))。
+個人用とチーム用など、別の認証情報を別名で登録して、セッションごとに選べます。登録と指定のしかたは [auth.md](auth.md#複数アカウントの使い分け) にあります。
 
 ## 費用を抑える
 
@@ -308,4 +301,4 @@ mvm up t1 --claude-secret pmva/claude-oauth-token-team
 | 古いイメージを `mvm image prune` で消す | 1 版ごとの保存料金を減らす |
 | 予算アラート (`BUDGET_MONTHLY_USD` / `BUDGET_EMAIL`) | 想定外の費用に早く気付く |
 
-LLM の利用料 (サブスクリプションや API) は別です。複数台が同じ Claude のサブスクリプションを使うと、利用上限を全台で分け合います。詳しくは [cost.md](cost.md) にあります。
+費用の目安は 4GB の VM 1 台で 1 時間 約 $0.29 (税抜) です (LLM の利用料は別。詳しくは [cost.md](cost.md))。

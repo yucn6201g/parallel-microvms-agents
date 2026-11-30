@@ -14,7 +14,7 @@ AWS の構成、操作用の IAM ユーザー、イメージの更新、片付�
 
 - Windows の Python は winget 版か python.org 版を使います。Microsoft Store 版は ssh の ProxyCommand から起動できないことがあります
 - 環境変数 `HTTPS_PROXY` が設定されていれば、社内プロキシ経由 (CONNECT) でも接続します
-- `claude setup-token` や `codex login` で認証情報を作る方式 ([auth.md](auth.md)) では、手元にも Claude Code / Codex を入れます (トークンの発行にだけ使います)
+- 認証方式によっては、手元にも Claude Code / Codex を入れます ([auth.md](auth.md))
 
 ### インストールスクリプト
 
@@ -74,7 +74,9 @@ mvm doctor
 | Max allocated ARM_64 MicroVM memory (L-CD1C0CC4) | 8GB | 同時に起動している VM のメモリの合計。8GB なら 4GB の VM が 2 台 (2GB なら 4 台) |
 | Rate of RunMicrovm API requests (L-535CA9B6) | 1 回/秒 | そのままでよい (`mvm fleet` は 1 台ずつ順に起動する) |
 
-**台数を増やしたいとき**: クォータの引き上げを申請します。上限で止まったときや `mvm doctor` で足りないときは、希望値入りの申請文が表示されます。現在の値が AWS の既定値より低く抑えられているアカウントでは、Service Quotas からの申請が「既定値より大きい値を指定してください」と拒否されます。その場合は AWS サポートセンターで「Service limit increase」のケースを作り、次のように依頼します (ベーシックサポートでも作れます)。
+上限で `mvm up` が「メモリ上限を超えます」と止まったときは、`mvm ls` で起動中の VM を確かめて、使っていないものを止めます。AWS が `ServiceQuotaExceededException` で拒否したときは、別の PC や別のイメージの VM も数に入るので、`aws lambda-microvms list-microvms` で確かめます。
+
+**台数を増やしたいとき**: クォータの引き上げを申請します (審査に数日かかることがあります)。上限で止まったときや `mvm doctor` で足りないときは、「`MEMORY_MIB=2048` にした場合の台数」と、希望値入りの申請文が表示されます。現在の値が AWS の既定値より低く抑えられているアカウントでは、Service Quotas からの申請が「既定値より大きい値を指定してください」と拒否されます。その場合は AWS サポートセンターで「Service limit increase」のケースを作り、次のように依頼します (ベーシックサポートでも作れます)。
 
 > サービス: AWS Lambda (Lambda MicroVMs) / リージョン: アジアパシフィック (東京) / クォータ: Max allocated ARM_64 MicroVM memory (L-CD1C0CC4) / 希望値: <台数 × 1 台のメモリ> GB / 用途: AI コーディングエージェントを MicroVM で並列実行するため
 
@@ -109,7 +111,7 @@ mvm infra deploy
 
 ## 操作用の IAM ユーザー
 
-普段の操作 (起動・接続・停止・イメージのビルド) は、**`pmva-operator` ポリシーだけを付けた専用の IAM ユーザー**で行います。`mvm setup` が作るか ([quickstart.md の手順 5](quickstart.md#5-mvm-setup-で残りの準備をする))、`mvm infra operator` で作れます。
+普段の操作 (起動・接続・停止・イメージのビルド) は、**`pmva-operator` ポリシーだけを付けた専用の IAM ユーザー**で行います。`mvm setup` が作るか ([quickstart.md の手順 5](quickstart.md#5-mvm-setup-で残りの準備をする))、`mvm infra operator` で作れます。IAM ユーザーのアクセスキーは画面に出さず、`~/.aws/credentials` にだけ書き、プロファイル `pmva` に切り替えます。
 
 IAM Identity Center (SSO) を使っている場合は、アクセスキーを作らずに済む権限セットがおすすめです。SSO の管理者のプロファイルで `mvm setup` を実行すると聞かれ、`mvm infra operator --sso` でも実行できます。mvm は、`pmva-operator` ポリシーだけを付けた権限セット `pmva-operator` (セッション 8 時間) を作り (既にあれば使い回します)、今の SSO ユーザーにこのアカウントで割り当て、プロファイル `pmva` を `~/.aws/config` に足して `config.env` の `AWS_PROFILE` を切り替えます。管理者の SSO のプロファイルに `sso_region` が要ります (IAM Identity Center の AWS API はこのリージョンで呼びます)。途中で失敗したら、済んだことと、残りをコンソールで行う手順を出して止まります。ログインが要るときは `aws sso login --profile pmva` を実行します。
 
@@ -131,15 +133,7 @@ IAM Identity Center (SSO) を使っている場合は、アクセスキーを作
 
 ## 認証情報の登録
 
-使う方式の分だけ Secrets Manager に登録します。方式ごとの手順は [auth.md](auth.md) にあります。
-
-```bash
-mvm secret set claude-oauth-token     # Claude Pro / Max (claude setup-token の出力)
-mvm secret set github-token           # リポジトリの clone / push 用
-mvm secret ls
-```
-
-GitHub を使わない場合は `config.env` で `USE_GITHUB_TOKEN=false` にします。
+使う方式の分だけ `mvm secret set` で Secrets Manager に登録します。方式ごとの手順 (Claude のトークン、GitHub のトークンなど) は [auth.md](auth.md) にあります。登録済みのものは `mvm secret ls` で確かめます。
 
 ## イメージ
 

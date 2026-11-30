@@ -43,7 +43,7 @@ mvm up a3 --agent both   --claude-auth oauth-token --codex-auth api-key   # 1 �
 
 ### サブスクリプション (oauth-token)
 
-手元 PC で長期トークンを発行し、登録します。
+手元 PC で長期トークンを発行し、登録します。手元に Claude Code を入れて、一度ログインしておきます (トークンの発行にだけ使います)。
 
 ```bash
 claude setup-token                       # ブラウザでログインするとトークンが表示される
@@ -327,7 +327,7 @@ mvm login a1 claude --console   # Claude Code: Anthropic Console (API の従量�
 
 ## GitHub
 
-clone / push 用のトークンです。対象リポジトリに絞った Fine-grained personal access token (Contents: Read and write、Pull requests: Read and write) を推奨します。
+clone / push 用のトークンです。GitHub の Settings → Developer settings で、対象リポジトリに絞った Fine-grained personal access token (Contents: Read and write、Pull requests: Read and write) を作ることを推奨します。GitHub を使わないなら登録は要りません (`config.env` で `USE_GITHUB_TOKEN=false`)。
 
 ```bash
 mvm secret set github-token

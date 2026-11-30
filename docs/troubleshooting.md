@@ -1,7 +1,5 @@
 # うまくいかないとき
 
-最初のセットアップでつまずいたときは、[quickstart.md の「うまくいかないとき」](quickstart.md#うまくいかないとき) も見てください。
-
 ## 調べ方
 
 | 見るもの | 方法 |
@@ -19,10 +17,13 @@
 | 症状 | 確認すること |
 |---|---|
 | `mvm image build` が FAILED | `mvm logs` を見る。`CONTAINER_BUILD_FAILED` なら Dockerfile (や `IMAGE_EXTRA_PACKAGES`) の問題。原因を絞りたいときだけ、手元で `docker build --platform linux/arm64 image/` を試す (**デバッグ用・任意**。docker が無くても `mvm` は使えます。イメージのビルドは AWS 側で行います) |
-| `mvm up` で「メモリ上限を超えます」 | `mvm doctor` でクォータと起動できる台数を確かめる。使っていない VM を止めるか、表示される「`MEMORY_MIB=2048` にした場合の台数」と申請文で、[引き上げを申請](setup.md#前提の確認とクォータ)する。AWS が `ServiceQuotaExceededException` で拒否したときは、別の PC や別のイメージの VM も数に入るので `aws lambda-microvms list-microvms` で確かめる |
-| `mvm up` で AccessDenied | 操作者に `pmva-operator` ポリシーが付いているか (`lambda:PassNetworkConnector`、`iam:PassRole` が要る)。足りない操作は [setup.md](setup.md#操作用の-iam-ユーザー) の手順で足す |
+| `mvm` が見つからない | セットアップ (quickstart の手順 3) の後でターミナルを開き直したか。フォルダの中で `bin/mvm` (Windows は `.\bin\mvm.cmd`) なら動くか |
+| `mvm doctor` で「lambda-microvms に未対応」 | AWS CLI が古い。最新版に入れ直す |
+| `mvm up` で「メモリ上限を超えます」 | クォータで決まる台数まで起動している。`mvm ls` で確認して使っていない VM を止めるか、引き上げを申請する。手順と `ServiceQuotaExceededException` のときの確かめ方は [setup.md](setup.md#前提の確認とクォータ) |
+| `mvm setup` の `mvm infra deploy` で AccessDenied | 管理者のプロファイルで実行しているか (`mvm setup --profile admin`) |
+| `mvm image build` や `mvm up` で AccessDenied (プロファイル `pmva` に切り替えた後を含む) | 操作者に `pmva-operator` ポリシーが付いているか (`lambda:PassNetworkConnector`、`iam:PassRole` が要る)。普段の操作はこのポリシーだけで通ることを確認済みだが、新しい機能で足りないことがある。`mvm infra deploy` をやり直していなければ管理者のプロファイルでやり直し、それでも出るなら、エラーに出た操作を [setup.md](setup.md#操作用の-iam-ユーザー) の手順で足す |
 | `mvm up` で「シークレット ... がありません」 | 起動の前の確認で止まった (課金は始まっていない)。案内どおりに `mvm secret set <種類>` で登録する。使わないなら `--claude-auth interactive` や `--no-github` を付ける |
-| `mvm doctor` の `NG   AWS の認証を確かめられません` | 理由に従う。SSO の期限切れなら `aws sso login --profile <config.env の AWS_PROFILE>` (端末から実行しているときは、mvm がその場で「ログインしますか?」と聞き、はいなら `aws sso login` を実行して続ける。聞くのは 1 回の実行につき 1 度だけで、`mvm ui` の裏の処理や端末でないときは聞かない。別の期限の無いプロファイルで一時的に動かすなら環境変数 `PMVA_AWS_PROFILE=<名前>`)、プロファイル名の誤りなら `AWS_PROFILE`、ネットワーク断ならプロキシや VPN を確かめる |
+| `mvm setup` / `mvm doctor` で「AWS 認証情報がありません」「AWS に接続できません」、または `NG   AWS の認証を確かめられません` | `mvm setup --profile` に渡した名前と、`aws configure` で付けたプロファイル名が同じか。それ以外は理由に従う。SSO の期限切れなら `aws sso login --profile <プロファイル名>` (`config.env` の `AWS_PROFILE`、`mvm setup` なら `--profile` に渡した名前。端末から実行しているときは、mvm がその場で「ログインしますか?」と聞き、はいなら `aws sso login` を実行して続ける。聞くのは 1 回の実行につき 1 度だけで、`mvm ui` の裏の処理や端末でないときは聞かない。別の期限の無いプロファイルで一時的に動かすなら環境変数 `PMVA_AWS_PROFILE=<名前>`)、プロファイル名の誤りなら `AWS_PROFILE`、ネットワーク断ならプロキシや VPN を確かめる |
 | `mvm image build` が「ビルドの状態を取得できません」で止まった | 認証切れなどで完成待ちの問い合わせが通らなくなった。ビルドは AWS 側で続いているので、認証し直して `mvm image status` で確かめる |
 | bootstrap が `failed` | シークレットを登録したか (`mvm secret ls`)、名前が既定と違うなら `--claude-secret` などで指定したか。ログは `bootstrap.log` |
 | `ready (warnings: setup.sh failed ...)` | リポジトリの `.pmva/setup.sh` が失敗した。エージェントは動いているので、「~/.pmva/setup.log を見て直して」と頼める |

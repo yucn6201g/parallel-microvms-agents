@@ -111,6 +111,17 @@ PMVA_TEST_IMAGE=pmva-agent:test python -m unittest tests.test_image -v
 
 **設定項目を足したとき**: `bin/mvm.py` の `DEFAULTS`、`config.example.env`、[config.md](config.md) の 3 か所に書きます。
 
+**利用者向けドキュメントを変えたとき**: 話題ごとに正本を 1 つに決めています。正本以外の文書には要点を 1 行と正本へのリンクだけを書き、同じ説明を複製しません。
+
+| 話題 | 正本 |
+|---|---|
+| 費用 (単価、月額、固定費) | [cost.md](cost.md) |
+| Claude / GitHub のトークンの作り方と権限 | [auth.md](auth.md) |
+| 操作用の IAM ユーザーと SSO の権限セット (`pmva-operator`) | [setup.md](setup.md#操作用の-iam-ユーザー) |
+| クォータ (台数の上限と引き上げの申請) | [setup.md](setup.md#前提の確認とクォータ) |
+| 8 時間の寿命と `renew` | [usage.md](usage.md#8-時間を超えて続ける) |
+| うまくいかないとき (AccessDenied、SSO の期限切れなど) | [troubleshooting.md](troubleshooting.md) |
+
 ## GitHub リポジトリの設定
 
 このリポジトリを自分の GitHub で管理する場合は、次の設定をおすすめします。
