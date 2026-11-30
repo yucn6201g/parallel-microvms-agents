@@ -73,7 +73,7 @@ if a[:1] == ["iam"]:  # PMVA_STUB_IAM=admin で管理者、denied で権限な�
     if a[1] == "create-user":
         user_mark.write_text("", encoding="utf-8")
         out({"User": {"UserName": opt("--user-name")}})
-    if a[1] == "attach-user-policy":
+    if a[1] in ("attach-user-policy", "delete-access-key"):
         sys.exit(0)
     if a[1] == "create-access-key":  # PMVA_STUB_KEY_LIMIT=1 でキーの上限 (1 ユーザー 2 個) に達している
         if os.environ.get("PMVA_STUB_KEY_LIMIT"):

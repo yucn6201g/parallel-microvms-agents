@@ -165,6 +165,22 @@ mvm image prune                # 古いバージョンを削除する (既定で
 古いバージョンは自動では消えず、1 版ごとに保存料金がかかります ([cost.md](cost.md#イメージ保存))。
 このリポジトリを GitHub で管理していれば、`.github/workflows/agent-versions.yml` が毎週新しい版を確かめ、出ていれば Issue で知らせます。
 
+## mvm を新しい版にする
+
+```bash
+mvm update --check   # 新しいコミットがあるかを見るだけ
+mvm update           # git pull して mvm doctor まで実行する
+```
+
+`git clone` したフォルダを `git pull --ff-only` で進め、更新後のコードで `mvm doctor` を実行します。doctor の `!!` に従ってやり直してください。
+
+- `AWS の構成 ... 手元のテンプレートと違う`: 管理者のプロファイルで `mvm infra deploy`
+- `イメージ ... 変わった`: `mvm image build`
+- 起動中の VM は、新しいイメージに `mvm renew <name>` で移れます (作業は保存して引き継ぎます)
+- 司令塔の skill が変わったときは、入れ直すか聞かれます (`mvm orchestrator install claude|codex`)
+
+`mvm image build` と `mvm infra deploy` は自動では実行しません。変更点は [CHANGELOG.md](../CHANGELOG.md) で確かめられます。追跡中のファイルを変更していると止まるので、`config.env` 以外を書き換えていたら commit するか戻してください。コマンドの詳細は [commands.md](commands.md#update) にあります。
+
 ## キープアライブ・毎晩の自動停止・予算アラート
 
 `INFRA_TEMPLATE=full` で作る、AWS 側の仕組みです。設定を変えたら `mvm infra deploy` をやり直します。

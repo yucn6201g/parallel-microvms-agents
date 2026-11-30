@@ -6,6 +6,7 @@ AWS CLI はスタブ (tests/aws_stub.py) に差し替え、MicroVM 側の WebSoc
 
 import base64
 import hashlib
+import io
 import http.client
 import http.server
 import importlib.util
@@ -362,6 +363,95 @@ class AwsProfileOverrideTest(unittest.TestCase):
         self.assertIn("PMVA_AWS_PROFILE=<名前>", hint)
         with mock.patch.dict(mvm.C, {"AWS_PROFILE": ""}):
             self.assertNotIn("--profile", mvm.aws_error_hint("Token has expired"))
+
+
+class AwsSsoAutoLoginTest(unittest.TestCase):
+    """SSO の期限切れを端末でその場で聞いて、ログインして 1 回だけやり直す。"""
+
+    EXPIRED = "Error loading SSO Token: Token has expired and refresh failed"
+
+    def setUp(self):
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        self.cfg = Path(d.name) / "awsconfig"
+        self.cfg.write_text("[profile sso-p]\nsso_session = s\n\n[profile key-p]\nregion = x\n", encoding="utf-8")
+        self.calls = []
+        self.logins = []
+        self.results = []   # aws の呼び出しごとの (returncode, stdout, stderr)
+        self.answers = []
+        self.login_rc = 0
+        for patcher in (
+            mock.patch.dict(os.environ, {"AWS_CONFIG_FILE": str(self.cfg)}),
+            mock.patch.dict(mvm.C, {"AWS_PROFILE": "sso-p", "AWS_REGION": "ap-northeast-1"}),
+            mock.patch.object(mvm, "_sso_asked", False),
+            mock.patch.object(mvm, "aws_bin", return_value="aws"),
+            mock.patch.object(mvm.subprocess, "run", side_effect=self.fake_run),
+            mock.patch.object(mvm, "aws_interactive", side_effect=self.fake_login),
+            mock.patch.object(mvm.sys.stdin, "isatty", return_value=True, create=True),
+            mock.patch.object(mvm.sys.stderr, "isatty", return_value=True, create=True),
+            mock.patch("builtins.input", side_effect=lambda prompt="": self.answers.pop(0)),
+        ):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def fake_run(self, cmd, **kw):
+        self.calls.append(cmd)
+        rc, out, err = self.results.pop(0)
+        return subprocess.CompletedProcess(cmd, rc, out, err)
+
+    def fake_login(self, *args):
+        self.logins.append(args)
+        return self.login_rc
+
+    def test_login_and_retry(self):
+        self.results = [(255, "", self.EXPIRED), (0, '{"ok": 1}', "")]
+        self.answers = [""]
+        self.assertEqual(mvm.aws("sts", "get-caller-identity"), {"ok": 1})
+        self.assertEqual(self.logins, [("sso", "login", "--profile", "sso-p")])
+        self.assertEqual(len(self.calls), 2)
+
+    def test_not_a_terminal_keeps_old_behavior(self):
+        self.results = [(255, "", self.EXPIRED)]
+        with mock.patch.object(mvm.sys.stdin, "isatty", return_value=False):
+            self.assertIsNone(mvm.aws("sts", "get-caller-identity", check=False))
+        self.assertEqual(self.logins, [])
+
+    def test_non_sso_profile_does_not_ask(self):
+        self.results = [(255, "", self.EXPIRED)]
+        with mock.patch.dict(mvm.C, {"AWS_PROFILE": "key-p"}):
+            self.assertIsNone(mvm.aws("sts", "get-caller-identity", check=False))
+        self.assertEqual(self.logins, [])
+
+    def test_other_thread_does_not_ask(self):
+        self.results = [(255, "", self.EXPIRED)]
+        out = []
+        t = threading.Thread(target=lambda: out.append(mvm.aws("sts", "get-caller-identity", check=False)))
+        t.start()
+        t.join()
+        self.assertEqual(out, [None])
+        self.assertEqual(self.logins, [])
+
+    def test_decline_then_never_ask_again(self):
+        self.results = [(255, "", self.EXPIRED), (255, "", self.EXPIRED)]
+        self.answers = ["n"]
+        self.assertIsNone(mvm.aws("sts", "get-caller-identity", check=False))
+        self.assertIsNone(mvm.aws("sts", "get-caller-identity", check=False))
+        self.assertEqual(self.logins, [])
+        self.assertEqual(self.answers, [])
+
+    def test_login_failure_dies_when_checked(self):
+        self.results = [(255, "", self.EXPIRED)]
+        self.answers = ["y"]
+        self.login_rc = 1
+        with self.assertRaises(SystemExit):
+            mvm.aws("sts", "get-caller-identity")
+        self.assertEqual(len(self.calls), 1)
+
+    def test_retry_failing_again_does_not_loop(self):
+        self.results = [(255, "", self.EXPIRED), (255, "", self.EXPIRED)]
+        self.answers = ["y"]
+        self.assertIsNone(mvm.aws("sts", "get-caller-identity", check=False))
+        self.assertEqual(len(self.logins), 1)
 
 
 class WsTargetTest(unittest.TestCase):
@@ -3542,6 +3632,48 @@ class CliTest(unittest.TestCase):
         self.assertNotEqual(rc, 0)
         self.assertIn("aws configure sso --profile nope", err)
 
+    def test_setup_offers_to_delete_admin_key(self):
+        """setup が全部済んだら、使った管理者 IAM ユーザーの長期アクセスキーを消すか聞く (既定は消さない。削除は管理者のプロファイルで)。"""
+        t = Path(self.tmp.name)
+        (t / "creds").write_text("[admin]\naws_access_key_id = AKIAADMINKEY\naws_secret_access_key = x\n", encoding="utf-8")
+        user_arn = "arn:aws:iam::123456789012:user/admin-user"
+        delete = ("iam", "delete-access-key", "--user-name", "admin-user", "--access-key-id", "AKIAADMINKEY")
+
+        def run(answers, profile="admin", arn=user_arn, was_admin=True, pending=(), current="pmva", tty=True, fail=False):
+            calls = []
+
+            def fake_aws(*a, **kw):
+                calls.append((a, mvm.C["AWS_PROFILE"]))
+                return None if fail else ""
+            env = {"AWS_SHARED_CREDENTIALS_FILE": str(t / "creds"), "AWS_CONFIG_FILE": str(t / "awsconfig")}
+            with mock.patch.dict(os.environ, env), mock.patch.dict(mvm.C, {"AWS_PROFILE": current}), \
+                    mock.patch.object(mvm, "aws", side_effect=fake_aws), mock.patch.object(mvm, "last_aws_error", return_value="AccessDenied"), \
+                    mock.patch.object(mvm.sys, "stdin") as stdin, mock.patch("builtins.input", side_effect=answers) as inp, \
+                    mock.patch.object(mvm, "log") as log:
+                stdin.isatty.return_value = tty
+                mvm.setup_offer_delete_admin_key(mvm.argparse.Namespace(profile=profile), arn, was_admin, list(pending))
+                self.assertEqual(mvm.C["AWS_PROFILE"], current, "切り替えは一時的")
+            return calls, inp.call_count, "\n".join(str(c.args[0]) for c in log.call_args_list)
+
+        calls, asked, out = run(["y"])
+        self.assertEqual(([c[0][:6] for c in calls], [c[1] for c in calls], asked), ([delete], ["admin"], 1))
+        self.assertIn("AKIAADMINKEY", out)
+        self.assertIn("消してかまいません", out)
+        for answer in ("", "n"):
+            calls, asked, out = run([answer])
+            self.assertEqual((calls, asked), ([], 1), "既定 (Enter) は消さない")
+            self.assertIn("IAM コンソール", out)
+        calls, _, out = run(["y"], fail=True)
+        self.assertIn("aws iam delete-access-key --user-name admin-user", out, "失敗したら手で消すコマンドを出す")
+        skipped = [dict(profile=None), dict(arn="arn:aws:sts::123456789012:assumed-role/AWSReservedSSO_Admin_x/me"),
+                   dict(arn="arn:aws:iam::123456789012:root"), dict(was_admin=False), dict(pending=["image"]),
+                   dict(current="admin"), dict(tty=False), dict(profile="nokey")]
+        for kw in skipped:
+            calls, asked, _ = run(["y"], **kw)
+            self.assertEqual(calls, [], kw)
+            if "tty" not in kw:
+                self.assertEqual(asked, 0, kw)
+
     def test_setup_asks_auth_and_budget_only_on_a_terminal(self):
         """認証方式と予算は、端末で、かつ既定のままのときだけ聞いて config.env に書く。"""
         cfg = Path(self.tmp.name) / "inproc.env"
@@ -4032,6 +4164,71 @@ class DockerfileVersionsTest(unittest.TestCase):
                 mvm.set_dockerfile_versions(p, {"CODEX_VERSION": "1.0; rm -rf /"})
 
 
+class SetupTokenTest(unittest.TestCase):
+    """mvm setup が claude setup-token を代わりに実行し、出力からトークンを取り出して登録すること。"""
+
+    TOKEN = "sk-ant-oat01-" + "AbC_d-1234567890" * 6   # 本物に近い長さ (109 文字)
+
+    def test_extract(self):
+        t = self.TOKEN
+        ex = mvm.extract_oauth_token
+        self.assertEqual(ex(f"Your token:\n\n{t}\n\nStore this token securely.\n"), t)
+        self.assertEqual(ex(f"\x1b[1mYour token\x1b[0m\r\n\x1b[32m{t}\x1b[0m\r\n\r\nStore it\r\n"), t)
+        self.assertEqual(ex(f"\x1b]8;;https://x\x07link\x1b]8;;\x07\n{t[:50]}\n{t[50:80]}\n{t[80:]}\n\nStore it\n"), t, "折り返しをつなぐ")
+        self.assertEqual(ex(f"x {t[:50]}\r\n{t[50:]}\r\n"), t, "CRLF の折り返し")
+        self.assertEqual(ex(f"{t}\n\n{t}\n"), t, "同じ値が 2 回出ても 1 つ")
+        self.assertIsNone(ex("Login ok. Nothing else.\n"))
+        self.assertIsNone(ex(f"{t}\n{t}x\n"), "候補が 2 つ")
+        self.assertIsNone(ex("sk-ant-oat01-short\n"), "短すぎる")
+
+    def fake_claude(self, tmp, body, rc=0):
+        script = Path(tmp) / "fake.py"
+        script.write_text(f"import sys\n{body}\nsys.exit({rc})\n", encoding="utf-8")
+        return [sys.executable, str(script)]
+
+    def test_run_setup_token(self):
+        with tempfile.TemporaryDirectory() as t, mock.patch.object(mvm.sys, "stdout", io.TextIOWrapper(io.BytesIO())) as out:
+            ok = self.fake_claude(t, f"print('open https://x/login'); print({self.TOKEN[:60]!r}); print({self.TOKEN[60:]!r})")
+            self.assertEqual(mvm.run_setup_token(ok), self.TOKEN)
+            out.flush()
+            self.assertIn(b"https://x/login", out.buffer.getvalue(), "出力は端末にも流す")
+            self.assertIsNone(mvm.run_setup_token(self.fake_claude(t, f"print({self.TOKEN!r})", rc=1)), "終了コード 1")
+            self.assertIsNone(mvm.run_setup_token(self.fake_claude(t, "print('no token')")))
+            self.assertIsNone(mvm.run_setup_token([str(Path(t) / "none")]), "起動できない")
+
+    def run_auto(self, token, tty=True, answer=True):
+        calls, stored = [], []
+
+        def fake_aws(*args, **kw):
+            calls.append(args)
+            if args[1] == "create-secret":
+                stored.append(Path(args[args.index("--secret-string") + 1][len("file://"):]).read_text(encoding="utf-8"))
+            return None
+
+        with tempfile.TemporaryDirectory() as t, mock.patch.object(mvm, "STATE_DIR", Path(t)), \
+                mock.patch.dict(mvm.C, {"PMVA_PREFIX": "pmva"}), mock.patch.object(mvm, "aws", fake_aws), \
+                mock.patch.object(mvm.shutil, "which", return_value="claude"), \
+                mock.patch.object(mvm.sys.stdin, "isatty", return_value=tty), \
+                mock.patch.object(mvm, "ask", return_value=answer) as ask, \
+                mock.patch.object(mvm, "run_setup_token", return_value=token) as run, \
+                mock.patch.object(mvm, "log") as log:
+            result = mvm.setup_token_auto("pmva/claude-oauth-token")
+        return result, calls, stored, ask, run, log
+
+    def test_setup_registers_token_without_showing_it(self):
+        result, calls, stored, _, _, log = self.run_auto(self.TOKEN)
+        self.assertTrue(result)
+        self.assertEqual(stored, [self.TOKEN])
+        self.assertNotIn(self.TOKEN, " ".join(map(str, calls)), "値がコマンドライン引数に出ない")
+        self.assertNotIn(self.TOKEN, " ".join(str(c) for c in log.call_args_list), "ログに出ない")
+
+    def test_setup_falls_back_to_manual(self):
+        for kwargs in ({"token": None}, {"token": self.TOKEN, "tty": False}, {"token": self.TOKEN, "answer": False}):
+            result, calls, stored, _, _, _ = self.run_auto(**kwargs)
+            self.assertFalse(result, kwargs)
+            self.assertEqual(calls, [], "何も登録しない")
+
+
 class InstallScriptTest(unittest.TestCase):
     """scripts/install.sh が config.env を作ってエイリアスを 1 行だけ登録し、install.ps1 が config.env を作ること。"""
 
@@ -4084,6 +4281,148 @@ class InstallScriptTest(unittest.TestCase):
         self.assertIn("OpenSubKey('Environment'", text)
         self.assertIn("DoNotExpandEnvironmentNames", text)
         self.assertIn("Join-Path $Root 'bin'", text)
+
+
+class UpdateTest(unittest.TestCase):
+    """mvm update: 本物の git (一時フォルダの bare リポジトリと clone) で、取得・確認・案内を試す。"""
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.env = {**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.com",
+                    "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.com"}
+        self.n = 0
+        self.git(self.tmp, "init", "--bare", "-b", "main", "origin.git")
+        self.mine = self.clone("mine")
+        self.commit(self.mine, "最初")
+        self.git(self.mine, "push", "-u", "origin", "main")
+
+    def git(self, cwd, *args):
+        p = subprocess.run(["git", "-C", str(cwd), *args], capture_output=True, text=True, encoding="utf-8", env=self.env)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        return p.stdout.strip()
+
+    def clone(self, name):
+        self.git(self.tmp, "clone", "origin.git", name)
+        return self.tmp / name
+
+    def commit(self, repo, msg, name="a.txt", text=None):
+        (repo / name).parent.mkdir(parents=True, exist_ok=True)
+        (repo / name).write_text(text or msg + "\n", encoding="utf-8")
+        self.git(repo, "add", name)
+        self.git(repo, "commit", "-m", msg)
+
+    def publish(self, msg, name="a.txt"):
+        self.n += 1
+        other = self.clone(f"other{self.n}")
+        self.commit(other, msg, name)
+        self.git(other, "push")
+
+    def update(self, root=None, check=False, answers=()):
+        calls = []
+        with mock.patch.object(mvm, "ROOT", root or self.mine), \
+                mock.patch.object(mvm.subprocess, "call", side_effect=lambda cmd, **kw: calls.append(cmd) or 0), \
+                mock.patch("builtins.input", side_effect=list(answers)), \
+                mock.patch("sys.stdout", new_callable=__import__("io").StringIO) as out, \
+                mock.patch("sys.stderr", new_callable=__import__("io").StringIO) as err:
+            try:
+                code = mvm.cmd_update(mvm.argparse.Namespace(check=check))
+            except SystemExit as e:   # die() は message を持つ SystemExit
+                code, msg = 1, str(e.code)
+            else:
+                msg = ""
+        return code, calls, out.getvalue() + err.getvalue() + msg
+
+    def doctor_call(self):
+        return [sys.executable, str(self.mine / "bin" / "mvm.py"), "doctor"]
+
+    def test_not_a_git_worktree_stops(self):
+        plain = self.tmp / "plain"
+        plain.mkdir()
+        code, calls, out = self.update(plain)
+        self.assertNotEqual(code, 0)
+        self.assertIn("git clone", out)
+        self.assertEqual(calls, [])
+
+    def test_subfolder_of_other_repo_is_not_a_worktree(self):
+        sub = self.mine / "sub"
+        sub.mkdir()
+        code, calls, out = self.update(sub)
+        self.assertNotEqual(code, 0)
+        self.assertIn("git clone", out)
+
+    def test_uncommitted_change_stops(self):
+        (self.mine / "a.txt").write_text("変更\n", encoding="utf-8")
+        self.publish("新しい", "b.txt")
+        code, calls, out = self.update()
+        self.assertNotEqual(code, 0)
+        self.assertIn("未コミット", out)
+        self.assertEqual(calls, [])
+        self.assertFalse((self.mine / "b.txt").exists(), "止めたときは pull しない")
+
+    def test_untracked_files_are_ignored(self):
+        (self.mine / "config.env").write_text("X=1\n", encoding="utf-8")
+        code, calls, out = self.update()
+        self.assertEqual(code, 0)
+        self.assertIn("最新です", out)
+
+    def test_no_upstream_stops(self):
+        self.git(self.mine, "checkout", "-b", "local-only")
+        code, calls, out = self.update()
+        self.assertNotEqual(code, 0)
+        self.assertIn("上流", out)
+        self.assertEqual(calls, [])
+
+    def test_up_to_date_still_runs_doctor(self):
+        code, calls, out = self.update()
+        self.assertEqual(code, 0)
+        self.assertIn("最新です", out)
+        self.assertEqual(calls, [self.doctor_call()])
+
+    def test_check_does_not_pull(self):
+        self.publish("二つ目")
+        self.publish("三つ目")
+        before = self.git(self.mine, "rev-parse", "HEAD")
+        code, calls, out = self.update(check=True)
+        self.assertEqual(code, 0)
+        self.assertIn("2 件", out)
+        self.assertIn("三つ目", out)
+        self.assertEqual(self.git(self.mine, "rev-parse", "HEAD"), before)
+        self.assertEqual(calls, [])
+
+    def test_update_pulls_then_runs_doctor_with_new_code(self):
+        self.publish("二つ目")
+        code, calls, out = self.update()
+        self.assertEqual(code, 0)
+        self.assertEqual((self.mine / "a.txt").read_text(encoding="utf-8"), "二つ目\n")
+        self.assertEqual(calls, [self.doctor_call()])
+        self.assertIn("CHANGELOG.md", out)
+
+    def test_pull_failure_explains_and_stops(self):
+        self.publish("相手")
+        self.commit(self.mine, "手元", "a.txt", "別の内容\n")   # 履歴が分かれて fast-forward できない
+        code, calls, out = self.update()
+        self.assertNotEqual(code, 0)
+        self.assertIn("--ff-only", out)
+        self.assertEqual(calls, [])
+
+    def test_skills_changed_asks_to_reinstall_orchestrator(self):
+        skill = self.tmp / "codex" / "skills" / mvm.ORCH_SKILL
+        skill.mkdir(parents=True)
+        (skill / "SKILL.md").write_text("x", encoding="utf-8")
+        env = {"CODEX_HOME": str(self.tmp / "codex")}
+        with mock.patch.dict(os.environ, env), mock.patch.object(mvm.Path, "home", return_value=self.tmp / "nohome"):
+            self.publish("skill を変える", "skills/mvm-orchestrator/SKILL.md")
+            code, calls, out = self.update(answers=["y"])
+            self.assertEqual(calls, [self.doctor_call(),
+                                     [sys.executable, str(self.mine / "bin" / "mvm.py"), "orchestrator", "install", "codex"]])
+            self.publish("また変える", "skills/mvm-orchestrator/SKILL.md")
+            code, calls, out = self.update(answers=["n"])
+            self.assertEqual(calls, [self.doctor_call()], "断ったら入れ直さない")
+
+    def test_skills_unchanged_does_not_ask(self):
+        self.publish("skill 以外")
+        code, calls, out = self.update(answers=[])   # input が呼ばれたら StopIteration で落ちる
+        self.assertEqual(code, 0)
 
 
 if __name__ == "__main__":
