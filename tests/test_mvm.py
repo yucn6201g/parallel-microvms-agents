@@ -2846,6 +2846,110 @@ class CliTest(unittest.TestCase):
         self.assertEqual(p2["profile"], "s3://pmva-bucket/profiles/default.tar.gz", "config.env の PROFILE")
         self.assertNotIn("profile", p3)
 
+    def make_team_dir(self):
+        """git で管理したチームの基準のフォルダ (claude/ の下に CLAUDE.md と skill)。"""
+        team = Path(self.tmp.name) / "team-profile"
+        (team / "claude" / "skills" / "aidlc").mkdir(parents=True)
+        (team / "claude" / "CLAUDE.md").write_text("# チームのルール\n", encoding="utf-8")
+        (team / "claude" / "skills" / "aidlc" / "SKILL.md").write_text("---\nname: aidlc\n---\n", encoding="utf-8")
+        git = ["git", "-C", str(team), "-c", "user.name=t", "-c", "user.email=t@example.com"]
+        subprocess.run(git + ["init", "-q"], check=True)
+        subprocess.run(git + ["add", "."], check=True)
+        subprocess.run(git + ["commit", "-qm", "init"], check=True)
+        head = subprocess.run(git + ["rev-parse", "--short=12", "HEAD"], check=True, capture_output=True, text=True)
+        return team, head.stdout.strip()
+
+    def profile_metadata(self, name):
+        meta = self.stub_dir / "s3" / "pmva-bucket" / "profiles" / f"{name}.tar.gz.metadata"
+        return json.loads(meta.read_text(encoding="utf-8")) if meta.exists() else {}
+
+    def test_profile_push_from_team_dir(self):
+        env = self.make_local_agent_config()
+        team, commit = self.make_team_dir()
+        _, _, err = self.mvm("profile", "push", "--from", str(team), "--name", "team", "--agent", "claude",
+                             "--model", "global.anthropic.claude-opus-4-5", "--claude-args=--effort high",
+                             "--claude-auth", "bedrock", env=env)
+        self.assertIn(commit, err)
+        with tarfile.open(self.stub_dir / "s3" / "pmva-bucket" / "profiles" / "team.tar.gz") as tar:
+            self.assertEqual(sorted(tar.getnames()), ["claude/CLAUDE.md", "claude/skills/aidlc/SKILL.md"],
+                             "手元の ~/.claude ではなく、--from のフォルダから集める")
+        self.assertEqual(self.profile_metadata("team"), {
+            "pmva-source": "dir", "pmva-commit": commit, "pmva-model": "global.anthropic.claude-opus-4-5",
+            "pmva-claude-args": "--effort high", "pmva-claude-auth": "bedrock"})
+        # 未コミットの変更があれば、その印も付ける
+        (team / "claude" / "CLAUDE.md").write_text("# 書きかけ\n", encoding="utf-8")
+        _, _, err = self.mvm("profile", "push", "--from", str(team), "--name", "team", "--agent", "claude", env=env)
+        self.assertIn("未コミット", err)
+        self.assertEqual(self.profile_metadata("team"), {"pmva-source": "dir", "pmva-commit": commit, "pmva-dirty": "true"})
+        # フォルダが無い・中身が無いときは、次に何をすればよいかを言って止まる
+        rc, _, err = self.mvm("profile", "push", "--from", str(team / "none"), env=env, check=False)
+        self.assertNotEqual(rc, 0)
+        self.assertIn("--from", err)
+        # 手元から送るとき (--from なし) は、メタデータを付けない
+        self.mvm("profile", "push", "--name", "mine", env=env)
+        self.assertEqual(self.profile_metadata("mine"), {})
+
+    def test_up_uses_team_profile_settings(self):
+        env = dict(self.make_local_agent_config(), PMVA_STUB_QUOTA_GB="100")
+        team, commit = self.make_team_dir()
+        cfg = Path(self.env["PMVA_CONFIG"])
+        cfg.write_text(cfg.read_text(encoding="utf-8") + "MEMORY_SYNC=true\nCLAUDE_MODEL=my-model\n", encoding="utf-8")
+        self.mvm("profile", "push", "--from", str(team), "--name", "team", "--agent", "claude",
+                 "--model", "global.anthropic.claude-opus-4-5", "--claude-args=--effort high",
+                 "--claude-auth", "bedrock", env=env)
+        self.mvm("profile", "push", "--name", "mine", env=env)
+        repo = "https://github.com/o/r.git"
+        _, _, err = self.mvm("up", "t1", "--profile", "team", "--repo", repo, env=env)
+        self.mvm("up", "t2", "--profile", "team", "--repo", repo, "--model", "other", "--claude-args=", "--memory", env=env)
+        self.mvm("up", "t3", "--profile", "mine", "--repo", repo, env=env)
+        t1, t2, t3 = self.payloads()
+        # プロファイルのモデル・引数が config.env より優先し、チームのプロファイルではメモリを共有しない
+        self.assertEqual((t1["claudeModel"], t1["claudeArgs"], t1["profileCommit"]),
+                         ("global.anthropic.claude-opus-4-5", "--effort high", commit))
+        self.assertNotIn("memory", t1)
+        self.assertIn(f"環境: プロファイル team ({commit})", err)
+        self.assertIn("モデル global.anthropic.claude-opus-4-5", err)
+        self.assertIn("--claude-auth bedrock", err, "プロファイルと認証の方法が違えば警告する")
+        # コマンドラインの指定は、プロファイルより優先する
+        self.assertEqual(t2["claudeModel"], "other")
+        self.assertNotIn("claudeArgs", t2)
+        self.assertIn("memory", t2)
+        # 手元から送ったプロファイルは今までどおり
+        self.assertEqual(t3["claudeModel"], "my-model")
+        self.assertIn("memory", t3)
+        self.assertNotIn("profileCommit", t3)
+
+    def test_team_profile_refreshes_on_renew_and_continue(self):
+        # チームのまとまりを送り直した後の renew / 続きからの up は、前回の値ではなく最新のまとまりのモデル・引数・指紋を使う
+        env = dict(self.make_local_agent_config(), PMVA_STUB_QUOTA_GB="100")
+        team, first = self.make_team_dir()
+        git = ["git", "-C", str(team), "-c", "user.name=t", "-c", "user.email=t@example.com"]
+
+        def push_new_commit(*opts):
+            (team / "claude" / "CLAUDE.md").write_text(f"# {len(self.payloads())}\n", encoding="utf-8")
+            subprocess.run(git + ["commit", "-qam", "update"], check=True)
+            self.mvm("profile", "push", "--from", str(team), "--name", "team", "--agent", "claude", *opts, env=env)
+            return subprocess.run(git + ["rev-parse", "--short=12", "HEAD"], check=True, capture_output=True,
+                                  text=True).stdout.strip()
+
+        self.mvm("profile", "push", "--from", str(team), "--name", "team", "--agent", "claude",
+                 "--model", "m-a", "--claude-args=--effort high", env=env)
+        self.mvm("up", "c1", "--profile", "team", "--repo", "https://github.com/o/r.git", env=env)
+        second = push_new_commit("--model", "m-b")
+        self.mvm("stop", "c1", "--no-save", env=env)
+        _, _, err = self.mvm("renew", "c1", env=env)
+        renewed = self.payloads()[-1]
+        self.assertEqual((renewed.get("claudeModel"), renewed.get("claudeArgs"), renewed["profileCommit"]),
+                         ("m-b", None, second))
+        self.assertIn(f"({second})", err)
+        third = push_new_commit("--claude-args=--x")
+        self.mvm("stop", "c1", "--no-save", env=env)
+        self.mvm("up", "c1", env=env)
+        continued = self.payloads()[-1]
+        self.assertEqual((continued.get("claudeModel"), continued.get("claudeArgs"), continued["profileCommit"]),
+                         (None, "--x", third))
+        self.assertNotEqual(first, third)
+
     def test_orchestrator_install_for_claude(self):
         env = dict(self.env, PMVA_CONFIG=str(Path(self.tmp.name) / "none.env"))  # config.env がなくても使える
         settings = self.home / ".claude" / "settings.json"

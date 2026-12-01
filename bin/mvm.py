@@ -2624,8 +2624,24 @@ def build_payload(name, a):
     branch = a.branch or (f"pmva/{name}" if a.repo else "")
     bucket = stack_output("ArtifactBucketName")
     restore = f"s3://{bucket}/workspaces/{name}/latest.tar.gz" if a.restore == "latest" else (a.restore or "")
+    profile = "" if a.no_profile else (a.profile or C["PROFILE"])
+    profile_uri, meta = "", {}
+    if profile:
+        check_profile_name(profile)
+        profile_uri = f"s3://{bucket}/{PROFILE_PREFIX}{profile}.tar.gz"
+        meta = profile_metadata(bucket, profile)
+    team = meta.get("pmva-source") == "dir"
+    want_auth = meta.get("pmva-claude-auth")
+    if want_auth and agent in ("claude", "both") and claude_auth != want_auth:
+        log(f"警告: 設定のまとまり {profile} は --claude-auth {want_auth} を想定していますが、{claude_auth} で起動します "
+            "(モデル ID の書き方が違い、動かないか別のモデルになることがあります)")
+    memory = getattr(a, "memory", None)
+    if memory is None:
+        memory = False if team else as_bool(C["MEMORY_SYNC"])
+        if team and as_bool(C["MEMORY_SYNC"]):
+            log(f"チームの設定のまとまり {profile} を使うので、メモリは共有しません (共有するなら --memory)")
     memory_uri = ""
-    if as_bool(C["MEMORY_SYNC"]) if getattr(a, "memory", None) is None else a.memory:
+    if memory:
         if not a.repo:
             log("--repo が無いのでメモリは共有しません")
         else:
@@ -2634,21 +2650,16 @@ def build_payload(name, a):
                 memory_uri = f"s3://{bucket}/memory/{ms.normalize_repo_id(a.repo)}/"
             except ms.MemsyncError as e:
                 log(f"メモリは共有しません: {e}")
-    profile = "" if a.no_profile else (a.profile or C["PROFILE"])
-    profile_uri = ""
-    if profile:
-        check_profile_name(profile)
-        profile_uri = f"s3://{bucket}/{PROFILE_PREFIX}{profile}.tar.gz"
-        if not aws("s3api", "head-object", "--bucket", bucket, "--key", f"{PROFILE_PREFIX}{profile}.tar.gz", check=False):
-            die_unless_not_found(f"設定のまとまり {profile} ")
-            die(f"設定のまとまり {profile} がまだありません。mvm profile push --name {profile} で送ってください "
-                "(使わないなら --no-profile)")
+    # 優先順: コマンドライン > 設定のまとまり (チームの基準) > config.env
+    settings = team_settings(meta) if team else {
+        "claudeModel": C["CLAUDE_MODEL"], "claudeArgs": C["DEFAULT_CLAUDE_ARGS"], "profileCommit": ""}
     ssh_key = read_ssh_public_key()
     payload = {
         "name": name, "agent": agent, "region": C["AWS_REGION"],
         "claudeAuth": claude_auth, "claudeSecret": claude_secret,
-        "claudeArgs": C["DEFAULT_CLAUDE_ARGS"] if a.claude_args is None else a.claude_args,
-        "claudeModel": a.model or C["CLAUDE_MODEL"], "bedrockRegion": a.bedrock_region or C["BEDROCK_REGION"],
+        "claudeArgs": settings["claudeArgs"] if a.claude_args is None else a.claude_args,
+        "claudeModel": a.model or settings["claudeModel"],
+        "bedrockRegion": a.bedrock_region or C["BEDROCK_REGION"],
         "codexAuth": codex_auth, "codexSecret": codex_secret,
         "codexArgs": C["DEFAULT_CODEX_ARGS"] if a.codex_args is None else a.codex_args,
         "githubSecret": github_secret, "gitUserName": C["GIT_USER_NAME"], "gitUserEmail": C["GIT_USER_EMAIL"],
@@ -2660,10 +2671,31 @@ def build_payload(name, a):
         "setupTimeoutSeconds": int(C["SETUP_TIMEOUT_SECONDS"]),
         "skipSetup": "true" if a.no_setup else "",
         "profile": profile_uri, "memory": memory_uri,
+        # 環境の指紋用 (VM は使わない)。セッションに残し、結果が人によって違うときに比べる
+        "profileCommit": settings["profileCommit"],
         "remoteControl": "true" if remote_control else "",
         **anthropic_aws,
     }
     return {k: v for k, v in payload.items() if v != ""}
+
+
+def profile_metadata(bucket, profile):
+    """S3 の設定のまとまりのメタデータ (--from で送ったものだけ pmva-* が入る)。無ければ案内して終わる。"""
+    head = aws("s3api", "head-object", "--bucket", bucket, "--key", f"{PROFILE_PREFIX}{profile}.tar.gz", check=False)
+    if not head:
+        die_unless_not_found(f"設定のまとまり {profile} ")
+        die(f"設定のまとまり {profile} がまだありません。mvm profile push --name {profile} で送ってください "
+            "(使わないなら --no-profile)")
+    return head.get("Metadata") or {}
+
+
+def team_settings(meta):
+    """--from で送ったまとまりが決めるモデル・追加引数・指紋 (無いものは config.env)。
+
+    profileCommit が空でないことが「チームのまとまりで起動した」印になる (renew / 続きからの up が最新を取り直す)。"""
+    return {"claudeModel": meta.get("pmva-model") or C["CLAUDE_MODEL"],
+            "claudeArgs": meta.get("pmva-claude-args", C["DEFAULT_CLAUDE_ARGS"]),
+            "profileCommit": (meta.get("pmva-commit") or "unknown") + ("+dirty" if meta.get("pmva-dirty") else "")}
 
 
 def read_ssh_public_key():
@@ -2713,6 +2745,10 @@ def launch(name, payload, idle, max_duration):
             "autoResumeEnabled": as_bool(C["IDLE_AUTO_RESUME"]),
         })]
     log(f"起動: {name} (image {ver}, {C['MEMORY_MIB']}MiB, idle={idle}, max={max_duration}s)")
+    if payload.get("profile"):   # 環境の指紋。同じ結果にならないときに、人どうしでこの行を比べる
+        profile = payload["profile"].rsplit("/", 1)[-1][:-len(".tar.gz")]
+        log(f"  環境: プロファイル {profile} ({payload.get('profileCommit') or 'コミット不明'})、"
+            f"モデル {payload.get('claudeModel') or '既定'}、引数 {payload.get('claudeArgs') or 'なし'}、イメージ {ver}")
     payload_file.write_text(payload_json, encoding="utf-8")
     try:
         resp = lmv("run-microvm", *args)
@@ -2753,13 +2789,17 @@ def continue_previous(a):
     a.agent = a.agent or prev.get("agent")
     a.idle = a.idle or s.get("idle")
     a.max_duration = a.max_duration or s.get("maxDuration")
-    a.model = a.model or prev.get("claudeModel")
+    # チームのまとまりで起動していたら、モデルと Claude の追加引数は引き継がず、最新のまとまりから取り直す
+    team = bool(prev.get("profileCommit"))
+    if not team:
+        a.model = a.model or prev.get("claudeModel")
     a.bedrock_region = a.bedrock_region or prev.get("bedrockRegion")
     if same_agent:
         for attr, key in (("claude_auth", "claudeAuth"), ("claude_secret", "claudeSecret"), ("codex_auth", "codexAuth"),
                           ("codex_secret", "codexSecret")):
             setattr(a, attr, getattr(a, attr) or prev.get(key))
-        for attr, key in (("claude_args", "claudeArgs"), ("codex_args", "codexArgs")):
+        for attr, key in ((("codex_args", "codexArgs"),) if team else
+                          (("claude_args", "claudeArgs"), ("codex_args", "codexArgs"))):
             if getattr(a, attr) is None:
                 setattr(a, attr, prev.get(key, ""))   # 空の値は payload から省かれるので、無ければ「空」を引き継ぐ
         a.remote_control = a.remote_control or bool(prev.get("remoteControl"))
@@ -3119,6 +3159,10 @@ def cmd_renew(args):
     payload = dict(s["payload"])
     payload["restore"] = f"s3://{bucket}/workspaces/{args.name}/latest.tar.gz"
     payload.pop("prompt", None)
+    if payload.get("profileCommit"):   # VM は最新のまとまりを取るので、モデル・引数・指紋もそれに合わせる
+        profile = payload["profile"].rsplit("/", 1)[-1][:-len(".tar.gz")]
+        payload.update(team_settings(profile_metadata(bucket, profile)))
+        payload = {k: v for k, v in payload.items() if v != ""}
     # up の後に作った鍵も使えるようにする (mvm ssh は「鍵を用意して mvm renew」と案内している)。
     # 鍵ファイルが見つからないときは、前回の鍵をそのまま使う
     ssh_key = read_ssh_public_key()
@@ -3481,9 +3525,9 @@ def agent_homes():
     return {"claude": Path.home() / ".claude", "codex": Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")}
 
 
-def collect_profile(agents):
+def collect_profile(agents, homes=None):
     """渡すファイルを集める。戻り値は ([(tar の中の名前, 中身, 実行権限)], [(場所, 渡さない理由)], [(場所, 注意)])。"""
-    homes = agent_homes()
+    homes = homes or agent_homes()
     files, skipped, notes = [], [], []
     home_text = str(Path.home()).encode("utf-8")
     total = 0
@@ -3531,11 +3575,43 @@ def write_profile_tar(dest, files):
             tar.addfile(info, io.BytesIO(data))
 
 
+def team_profile_metadata(src, args):
+    """--from のフォルダから送るときに S3 のメタデータに付けるもの (mvm up が読んで、モデル・引数・環境の指紋に使う)。"""
+    meta = {"pmva-source": "dir"}
+    git = ["git", "-C", str(src)]
+    try:
+        head = subprocess.run(git + ["rev-parse", "--short=12", "HEAD"], capture_output=True, text=True)
+    except FileNotFoundError:   # git が入っていない
+        head = None
+    if head and head.returncode == 0:
+        meta["pmva-commit"] = head.stdout.strip()
+        if subprocess.run(git + ["status", "--porcelain", "--", "."], capture_output=True, text=True).stdout.strip():
+            meta["pmva-dirty"] = "true"
+    else:
+        log(f"{src} は git で管理されていないので、コミット ID を記録しません (チームで同じものを使うには git で管理してください)")
+    for key, value in (("pmva-model", args.model), ("pmva-claude-args", args.claude_args),
+                       ("pmva-claude-auth", args.claude_auth)):
+        if value:
+            if not value.isascii():   # S3 のメタデータは ASCII だけ
+                die(f"{key[5:]} に英数字・記号以外の文字は使えません: {value}")
+            meta[key] = value
+    return meta
+
+
 def cmd_profile(args):
     agents = ["claude", "codex"] if args.agent == "both" else [args.agent]
     name = args.name
     check_profile_name(name)
-    files, skipped, notes = collect_profile(agents)
+    homes, meta = None, {}
+    if args.from_dir:
+        src = Path(args.from_dir).expanduser()
+        if not src.is_dir():
+            die(f"--from のフォルダがありません: {src}。claude/ (と codex/) を置いたフォルダを指定してください")
+        homes = {"claude": src / "claude", "codex": src / "codex"}
+        meta = team_profile_metadata(src, args)
+    elif args.model or args.claude_args or args.claude_auth:
+        die("--model / --claude-args / --claude-auth は --from と一緒に使います (手元の設定を送るときは mvm up 側で指定してください)")
+    files, skipped, notes = collect_profile(agents, homes)
     for path, reason in skipped:
         print(f"  渡さない: {path} ({reason})")
     for path, reason in notes:
@@ -3546,15 +3622,27 @@ def cmd_profile(args):
         print(f"{len(files)} ファイルを渡します (まだ送っていません)")
         return 0
     if not files:
-        die("渡すものがありません (" + ", ".join(f"{a}: {', '.join(PROFILE_ITEMS[a])}" for a in agents) + ")")
+        where = f"{args.from_dir} の下の " if args.from_dir else ""
+        die(f"渡すものがありません ({where}" + ", ".join(f"{a}: {', '.join(PROFILE_ITEMS[a])}" for a in agents) + ")")
     bucket = stack_output("ArtifactBucketName")
     STATE_DIR.mkdir(parents=True, exist_ok=True)
     tar_path = STATE_DIR / f"profile-{name}.tar.gz"
+    meta_path = STATE_DIR / f"profile-{name}.metadata.json"
     write_profile_tar(tar_path, files)
     key = f"{PROFILE_PREFIX}{name}.tar.gz"
-    aws("s3", "cp", "--only-show-errors", str(tar_path), f"s3://{bucket}/{key}", output=None)
-    tar_path.unlink()
+    extra = []
+    if meta:   # 引数や記号を壊さないよう、JSON のファイルで渡す
+        meta_path.write_text(json.dumps(meta), encoding="utf-8")
+        extra = ["--metadata", "file://" + str(meta_path)]
+    try:
+        aws("s3api", "put-object", "--bucket", bucket, "--key", key, "--body", str(tar_path), *extra)
+    finally:
+        tar_path.unlink()
+        meta_path.unlink(missing_ok=True)
     log(f"{len(files)} ファイルを送りました: s3://{bucket}/{key}")
+    if meta.get("pmva-commit"):
+        log(f"  コミット {meta['pmva-commit']}" + (" (未コミットの変更を含みます。チームで使う前にコミットしてください)"
+                                                if meta.get("pmva-dirty") else ""))
     if C["PROFILE"] != name:
         log(f"起動する VM で使うには、config.env に PROFILE={name} を書くか、mvm up に --profile {name} を付けてください")
     log("起動中の VM には反映されません (次に起動・renew したときから)")
@@ -5360,6 +5448,13 @@ def build_parser():
     x.add_argument("--name", default="default", help="設定のまとまりの名前 (既定 default)")
     x.add_argument("--agent", choices=("claude", "codex", "both"), default="both")
     x.add_argument("--dry-run", action="store_true", help="push で、送るものを表示するだけにする")
+    x.add_argument("--from", dest="from_dir", metavar="フォルダ",
+                   help="手元の ~/.claude / ~/.codex の代わりに、このフォルダの claude/ と codex/ から集める "
+                        "(git で管理したチームの基準。コミット ID も記録する)")
+    x.add_argument("--model", help="--from と一緒に: この設定で起動する VM の Claude Code のモデル (完全なモデル ID)")
+    x.add_argument("--claude-args", help="--from と一緒に: この設定で起動する VM の Claude Code の追加引数 "
+                                         "(--claude-args=\"--effort high\" のように = でつなぐ)")
+    x.add_argument("--claude-auth", choices=CLAUDE_AUTHS, help="--from と一緒に: 想定する認証の方法 (違う方法で起動すると警告する)")
     x.set_defaults(func=cmd_profile)
     x = sub.add_parser("memory", help="Claude Code の自動メモリを S3 経由で MicroVM と共有する "
                                       "(status / pull / push / sync / log / revert / rm / install-hooks / uninstall-hooks)")
