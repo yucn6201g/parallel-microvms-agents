@@ -184,7 +184,7 @@ team-profile/               # チームのリポジトリ。変更は PR でレ�
 
 ```bash
 git -C team-profile pull
-mvm profile push --from team-profile --name team --model global.anthropic.claude-opus-4-5-20251101-v1:0 \
+mvm profile push --from team-profile --name team --model jp.anthropic.claude-haiku-5-5 \
   --claude-args="--effort high" --claude-auth bedrock
 mvm up a1 --profile team --repo https://github.com/o/r.git
 ```

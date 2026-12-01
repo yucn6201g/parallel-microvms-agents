@@ -377,6 +377,16 @@ SSO の期限切れの再ログイン (#105)、`claude setup-token` の自動登
 - [ ] #109 `mvm infra operator --sso`: IAM Identity Center の管理者 (SSO) で打つと、権限セット `pmva-operator` ができ、今の SSO ユーザーに割り当てられ、`~/.aws/config` に `[profile pmva]` (`sso_role_name = pmva-operator`) が足されて config.env が `AWS_PROFILE=pmva` になること (既に `pmva` のプロファイルがある PC では別のアカウントか別の名前で試す)。続けて `aws sso login --profile pmva` → `mvm doctor` が `pmva-operator` の権限だけで「準備 OK」になること
 - [ ] #109 `mvm setup` の手順 2 (SSO の管理者): 上と同じ操作を `mvm setup --profile <SSO の管理者>` の手順 2 から聞かれて実行できること。もう一度 `mvm setup` を打つと手順 2 は聞かれずに済みの扱いになること
 
+## O. チームで同じ環境を使う (2026-12-01)
+
+`mvm profile push --from` (#117) の実機の確認。Windows 11 の手元 PC から、イメージ 15.0 (Claude Code 2.1.330) で実施した。確認用のチームの基準は、git で管理した `claude/CLAUDE.md` (「回答の最後に「[team-profile]」と書く」) と skill `team-check` の 2 ファイル。
+
+- [x] `mvm profile push --from <フォルダ> --name team-check --agent claude --model jp.anthropic.claude-haiku-5-5 --claude-args="--effort low" --claude-auth bedrock`: Windows のパスの `--metadata file://...` で送れた。`head-object` の `Metadata` は `pmva-source=dir`、`pmva-commit` (12 桁)、`pmva-model`、`pmva-claude-args`、`pmva-claude-auth` の 5 つで、送った値と一致した
+- [x] `mvm up tp1 --profile team-check --claude-auth bedrock`: `環境: プロファイル team-check (<コミット>)、モデル jp.anthropic.claude-haiku-5-5、引数 --effort low、イメージ 15.0` と表示された。VM の Claude Code は `claude --effort low` で動き、環境変数は `ANTHROPIC_MODEL=jp.anthropic.claude-haiku-5-5`、`CLAUDE_CODE_USE_BEDROCK=1`。`~/.claude/CLAUDE.md` と `~/.claude/skills/team-check` はチームの基準の中身だった
+  - 指示を送ると `API Error: 400 Access to Anthropic models is not allowed for this account.` で止まった (D と同じ、このアカウントの Bedrock の制限)。Bedrock で応答が返るところまでは未確認
+- [x] `mvm up tp2 --profile team-check --model claude-haiku-5-5` (認証は既定の `oauth-token`): 「--claude-auth bedrock を想定していますが、oauth-token で起動します」の警告が出て、モデルはコマンドラインの `claude-haiku-5-5` になった (引数はまとまりの `--effort low` のまま)。指示への応答は、モデル ID `claude-haiku-5-5`、skill に `team-check` を挙げ、文末に `[team-profile]` が付いた (チームの CLAUDE.md が効いている)
+- [ ] 2 人がそれぞれのスタックに同じ基準を送り、`環境:` の行が一致すること (1 人での確認のみ)
+
 ## 結果
 
 | 項目 | 結果 / メモ |
