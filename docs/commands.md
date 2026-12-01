@@ -184,15 +184,16 @@ team-profile/               # チームのリポジトリ。変更は PR でレ�
 
 ```bash
 git -C team-profile pull
-mvm profile push --from team-profile --name team --model jp.anthropic.claude-haiku-5-5 \
-  --claude-args="--effort high" --claude-auth bedrock
+mvm profile push --from team-profile --name team --model claude-opus-5-5 \
+  --claude-args="--effort high" --claude-auth oauth-token
 mvm up a1 --profile team --repo https://github.com/o/r.git
 ```
 
 - **記録するもの**: フォルダの git のコミット ID (未コミットの変更があればその印)、`--model`、`--claude-args`、`--claude-auth`。S3 のオブジェクトのメタデータに付けます (英数字・記号だけ)
 - **`mvm up` での優先順**: モデルと追加引数は「コマンドライン (`--model` / `--claude-args`) > 設定のまとまり > `config.env` (`CLAUDE_MODEL` / `DEFAULT_CLAUDE_ARGS`)」
 - **送り直した後**: VM は起動のたびに最新のまとまりを取るので、`mvm renew` と続きからの `mvm up <名前>` も、モデル・追加引数・指紋を最新のまとまりから取り直します (前回のコマンドラインの `--model` / `--claude-args` は引き継ぎません。必要ならもう一度付けます)
-- **認証の方法**: 認証の方法によってモデル ID の書き方が違うので、チームで 1 つにそろえます (Bedrock を勧めます)。`--claude-auth` と違う方法で起動すると警告します
+- **認証の方法**: 認証の方法によってモデル ID の書き方が違うので、チームで 1 つにそろえます。どの方法でもかまいません。Pro/Max のトークン (`oauth-token`) なら、各自が自分のトークンを `mvm secret set claude-oauth-token` で自分のスタックに登録します (トークンは共有しません。利用上限は各自の契約に従います)。Bedrock なら、モデルは推論プロファイルの ID (例 `jp.anthropic.claude-haiku-5-5`) です。モデルは別名 (`opus` など) ではなく完全な ID で書きます (別名は指す先が変わるため)。`--claude-auth` と違う方法で起動すると警告します
+- **AI-DLC などのプロジェクト用の仕組み**: フック (`settings.json`) や、プロジェクトのフォルダからの相対パスで動くもの (AI-DLC の `.claude/` 一式など) は、まとまりではなく対象リポジトリに置きます
 - **メモリ**: `--from` で送ったまとまりで起動するときは、`MEMORY_SYNC=true` でもメモリを共有しません (個人のメモリで振る舞いが変わるため)。共有するなら `mvm up --memory`
 - **環境の指紋**: `mvm up` が `環境: プロファイル team (<コミット ID>)、モデル ...、引数 ...、イメージ <版>` の 1 行を表示し、セッションにも残します。結果が人によって違うときは、まずこの行を比べます。イメージは各自のスタックでビルドするので、このリポジトリの同じリリースを使ってください
 - **送らないもの**: `settings.json` は `--from` でも送りません。チームで使う MCP やプロジェクトの設定は、対象リポジトリの `.mcp.json` / `.claude/` に置きます (clone した時点で全員同じになります)
