@@ -94,8 +94,10 @@ class ImageTest(unittest.TestCase):
 
     def test_tools_are_installed(self):
         out = self.run_in_image("set -e; id -un; claude --version; codex --version; gh --version | head -1; uv --version; "
-                                "node --version; websocat --version; tmux -V; jq --version; command -v pmva-node agent-attach")
+                                "node --version; websocat --version; tmux -V; jq --version; aidlc --version; "
+                                "command -v pmva-node agent-attach")
         for expected in ("agent", "(Claude Code)", "codex-cli", "gh version", "uv ", "v22.", "websocat", "tmux", "jq-",
+                         "(runtime ",
                          "/usr/local/bin/pmva-node", "/usr/local/bin/agent-attach"):
             self.assertIn(expected, out)
 

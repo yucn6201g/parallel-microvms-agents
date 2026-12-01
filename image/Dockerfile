@@ -13,6 +13,8 @@ ARG UV_VERSION=0.13.6
 # 最新版の確認と書き換えは mvm image versions / mvm image update-versions で行う
 ARG CLAUDE_CODE_VERSION=2.1.330
 ARG CODEX_VERSION=0.171.0
+# AI-DLC (awslabs/aidlc-workflows) の aidlc コマンド。対象リポジトリの .claude/ に入れた AI-DLC のフックが呼ぶ
+ARG AIDLC_VERSION=2.11.0
 ARG INSTALL_GH=true
 ARG GH_VERSION=2.103.3
 # ブラウザ (Playwright / Puppeteer の Chromium) を動かすためのライブラリと日本語フォント。
@@ -121,10 +123,21 @@ RUN chmod 0755 /opt/pmva/supervisor.py /opt/pmva/bootstrap.sh /opt/pmva/snapshot
 ENV DISABLE_AUTOUPDATER=1 \
     CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 \
     LANG=C.UTF-8 \
-    TERM=xterm-256color
+    TERM=xterm-256color \
+    PATH=/home/agent/.local/bin:$PATH
 
 USER agent
 WORKDIR /home/agent
+
+# aidlc は agent のホーム (~/.local) に入れる (実行中に自分の管理用のフォルダへ書くため)。PATH は上の ENV で通す。
+# 公式の install.sh をリリースの checksums.txt で確かめてから実行する (本体とランタイムは install.sh が checksum で確かめる)
+RUN cd /tmp \
+ && base="https://github.com/awslabs/aidlc-workflows/releases/download/v${AIDLC_VERSION}" \
+ && curl -fsSLO "$base/install.sh" \
+ && curl -fsSL "$base/checksums.txt" | grep " install.sh\$" | sha256sum -c - \
+ && sh install.sh --version "${AIDLC_VERSION}" --quiet \
+ && rm -f install.sh \
+ && aidlc --version
 
 # 8080: 状態/操作 API (peek / send / snapshot)
 # 9000: ライフサイクルフック
