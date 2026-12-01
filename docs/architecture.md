@@ -127,6 +127,7 @@ Claude Code の hooks と Codex の `notify` から `image/notify.sh` を呼び�
 - 実行ロールは `profiles/*` を読めるだけで、書けない (VM の中から設定を書き換えられない)
 - 認証情報らしい文字列を含むファイルは手元で除く。`settings.json` / `config.toml` は送らない (MCP の設定や認証情報、手元のパスを含みやすいため)
 - pmva のフックは、設定を置いた後で入れる (`settings.json` は送らないので、利用者のフックと衝突しない)
+- `--from <フォルダ>` は、手元のホームの代わりにチームの基準のフォルダ (`claude/`、`codex/`) から集め、git のコミット ID・モデル・追加引数・想定する認証の方法を `put-object --metadata` で付ける。`mvm up` は存在の確認の `head-object` でそれを読み、モデルと追加引数の既定に使い、メモリの共有を既定で外し、コミット ID を `runHookPayload` の `profileCommit` (VM は使わない。セッションの記録用) に入れる。VM 側は変わらない
 
 ### 自動メモリの共有 (`mvm memory`)
 

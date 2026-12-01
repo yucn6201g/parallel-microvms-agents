@@ -296,8 +296,12 @@ if cmd in ("s3api put-object", "s3api get-object"):
         fail(precondition)
     obj.parent.mkdir(parents=True, exist_ok=True)
     obj.write_bytes(Path(opt("--body")).read_bytes())
-    if opt("--metadata"):
-        Path(str(obj) + ".metadata").write_text(opt("--metadata"), encoding="utf-8")
+    Path(str(obj) + ".metadata").unlink(missing_ok=True)   # 本物と同じく、置き直すとメタデータも置き換わる
+    if opt("--metadata"):   # file://<JSON> (mvm profile push) はファイルの中身を書く
+        meta = opt("--metadata")
+        if meta.startswith("file://"):
+            meta = Path(meta[len("file://"):]).read_text(encoding="utf-8")
+        Path(str(obj) + ".metadata").write_text(meta, encoding="utf-8")
     out({"ETag": '"%s"' % hashlib.md5(obj.read_bytes()).hexdigest()})
 if cmd == "s3api list-objects-v2":   # s3/<バケット>/ の下のうち、--prefix で始まるキー。ETag は中身の MD5 (PMVA_STUB_ETAG_<名前> で上書き)
     import hashlib
@@ -320,7 +324,11 @@ if cmd == "s3api delete-object":   # mvm memory rm。S3 のオブジェクトと
 if cmd == "s3api head-object":
     obj = D / "s3" / opt("--bucket") / opt("--key")
     if obj.exists():
-        out({"ContentLength": obj.stat().st_size})
+        meta = Path(str(obj) + ".metadata")
+        text = meta.read_text(encoding="utf-8") if meta.exists() else ""
+        # JSON (mvm profile push) か k=v,... (s3 cp --metadata) のどちらか
+        metadata = json.loads(text) if text.startswith("{") else dict(x.split("=", 1) for x in text.split(",") if "=" in x)
+        out({"ContentLength": obj.stat().st_size, "Metadata": metadata})
     fail("An error occurred (404) when calling the HeadObject operation: Not Found")
 if cmd == "cloudformation deploy":
     params = a[a.index("--parameter-overrides") + 1:]

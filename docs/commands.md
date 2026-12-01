@@ -155,6 +155,7 @@ mvm image update-versions [--claude <版>] [--codex <版>]   # image/Dockerfile 
 ```bash
 mvm profile show [--agent claude|codex|both]                      # 送るものを表示する (送らない)
 mvm profile push [--name <名前>] [--agent claude|codex|both] [--dry-run]
+mvm profile push --from <フォルダ> [--model <モデル ID>] [--claude-args="<引数>"] [--claude-auth <方法>] [--name <名前>]
 ```
 
 手元の Claude Code / Codex の自分用の設定を S3 に送り、VM の起動時にエージェントのホームに置きます。VM のエージェントも、手元と同じルールや skill で動くようになります。
@@ -170,6 +171,31 @@ mvm profile push [--name <名前>] [--agent claude|codex|both] [--dry-run]
 - 送った設定を使うには、`config.env` に `PROFILE=<名前>` を書くか、`mvm up --profile <名前>` で起動します。起動中の VM には反映されません (次の起動・`renew` から)
 - VM の中では、skill・サブエージェント・コマンドを 1 つずつ丸ごと置き換えます。VM の中で作った別の名前のものは残します
 - 名前は英小文字・数字・ハイフン (既定 `default`)。チーム用と個人用など、いくつかのまとまりを使い分けられます
+
+#### チームで同じ環境を使う (`--from`)
+
+人によって Claude Code の結果が違う原因の多くは、ユーザー単位の設定 (ルール、skill) とモデル・起動オプションの違いです。チームの基準を git のリポジトリに置き、全員が `--from` でそこから送ると、全員の VM が同じ設定で動きます (各自のスタックに送ります。1 つのスタックを共有はしません)。
+
+```text
+team-profile/               # チームのリポジトリ。変更は PR でレビューする (skill の中のスクリプトも VM で実行されるため)
+├── claude/                 # ~/.claude と同じ並び (CLAUDE.md、skills/、agents/、commands/、output-styles/)
+└── codex/                  # ~/.codex と同じ並び (AGENTS.md、skills/、prompts/)
+```
+
+```bash
+git -C team-profile pull
+mvm profile push --from team-profile --name team --model global.anthropic.claude-opus-4-5-20251101-v1:0 \
+  --claude-args="--effort high" --claude-auth bedrock
+mvm up a1 --profile team --repo https://github.com/o/r.git
+```
+
+- **記録するもの**: フォルダの git のコミット ID (未コミットの変更があればその印)、`--model`、`--claude-args`、`--claude-auth`。S3 のオブジェクトのメタデータに付けます (英数字・記号だけ)
+- **`mvm up` での優先順**: モデルと追加引数は「コマンドライン (`--model` / `--claude-args`) > 設定のまとまり > `config.env` (`CLAUDE_MODEL` / `DEFAULT_CLAUDE_ARGS`)」
+- **送り直した後**: VM は起動のたびに最新のまとまりを取るので、`mvm renew` と続きからの `mvm up <名前>` も、モデル・追加引数・指紋を最新のまとまりから取り直します (前回のコマンドラインの `--model` / `--claude-args` は引き継ぎません。必要ならもう一度付けます)
+- **認証の方法**: 認証の方法によってモデル ID の書き方が違うので、チームで 1 つにそろえます (Bedrock を勧めます)。`--claude-auth` と違う方法で起動すると警告します
+- **メモリ**: `--from` で送ったまとまりで起動するときは、`MEMORY_SYNC=true` でもメモリを共有しません (個人のメモリで振る舞いが変わるため)。共有するなら `mvm up --memory`
+- **環境の指紋**: `mvm up` が `環境: プロファイル team (<コミット ID>)、モデル ...、引数 ...、イメージ <版>` の 1 行を表示し、セッションにも残します。結果が人によって違うときは、まずこの行を比べます。イメージは各自のスタックでビルドするので、このリポジトリの同じリリースを使ってください
+- **送らないもの**: `settings.json` は `--from` でも送りません。チームで使う MCP やプロジェクトの設定は、対象リポジトリの `.mcp.json` / `.claude/` に置きます (clone した時点で全員同じになります)
 
 ### memory
 
