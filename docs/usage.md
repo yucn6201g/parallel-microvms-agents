@@ -212,6 +212,7 @@ uv sync                           # Python: pyproject.toml の依存関係と、
 | Node.js 22 | 別の版は `pmva-node install <版>` |
 | uv | Python の版とパッケージ (`uv python install 3.12`、`uv sync`、`uv run pytest`)。OS の Python は 3.9 |
 | Chromium の実行に必要なライブラリと日本語フォント | Playwright / Puppeteer を headless で動かせる。ブラウザ本体は `setup.sh` で入れる (`~/.cache` に VM ごとに 1 回)。`IMAGE_BROWSER_DEPS=false` で外すとイメージが約 450MB 小さくなる |
+| aidlc (AI-DLC 2.11.0) | 対象リポジトリの `.claude/` に入れた AI-DLC のフックが呼ぶコマンド。AI-DLC 一式はリポジトリ側に置く |
 | gcc / make、git、gh、jq、tmux | |
 
 Docker は入っておらず、GPU もありません。CPU は ARM64 だけです。

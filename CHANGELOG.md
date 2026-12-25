@@ -6,6 +6,7 @@
 
 ### 追加
 
+- イメージに AI-DLC の `aidlc` コマンド (awslabs/aidlc-workflows 2.11.0) を入れた。対象リポジトリの `.claude/` に入れた AI-DLC のフック (`aidlc engine hook ...`) が VM でも動くようにするため。公式の `install.sh` をリリースの `checksums.txt` で確かめてから実行する。反映には `mvm image build` が要る
 - `mvm profile push --from <フォルダ>`: git で管理したチームの基準のフォルダ (`claude/`、`codex/`) から設定のまとまりを送り、コミット ID と `--model` / `--claude-args` / `--claude-auth` を記録する。`mvm up` はそのまとまりのモデルと追加引数を既定に使い (コマンドライン > まとまり > `config.env`)、メモリを既定で共有せず、想定と違う認証の方法なら警告し、`環境: プロファイル ... (コミット)、モデル ...` の 1 行を表示する。チームで同じ環境の VM を使うため。`profile push` の送信は `s3 cp` から `s3api put-object` に変えた。2026-12-01 に Windows から実機で確認 (poc-checklist の O。Bedrock で応答が返るところはアカウントの制限で未確認)
 - `mvm infra operator --sso` と、SSO の管理者で実行した `mvm setup` の手順 2: `pmva-operator` ポリシーだけを付けた IAM Identity Center の権限セットを作り、今の SSO ユーザーに割り当て、プロファイル `pmva` に切り替える。今まではコンソールでの手作業の案内だけだった。AWS CLI の引数は `aws ... help` で確かめ、テストはスタブで通しているが、実機の IAM Identity Center では未確認
 - `mvm setup --profile <管理者のプロファイル>` が全部済んだ最後に、使った管理者の IAM ユーザーの長期アクセスキーを削除するか聞く (既定は削除しない [y/N]。端末でなければ聞かない)。`y` なら管理者のプロファイルで `aws iam delete-access-key` を呼ぶ。削除は手作業で忘れやすく、漏れたときの影響が最大のキーだった
